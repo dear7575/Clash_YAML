@@ -4,10 +4,10 @@
  *
  * ===== 使用 IPRoyal ISP 代理 =====
  * 只需要填下面 ispProxy 的 server / port / username / password。
- * ChatGPT、Claude、AI服务在规则模式下共用以下出口限制：
- *   1. 已配置 ISP 时，三个组都只能选该 ISP 或 REJECT。连接失败即中断。
- *   2. 未填服务器及凭据时，三个组默认 REJECT。选中“手动使用「选择节点」”即可放行 TCP。
- *   3. 默认拒绝 AI 的 UDP/QUIC。仅在 ISP 支持 SOCKS5 UDP 时才把 udp 改为 true。
+ * ChatGPT、Claude、AI服务均可独立手动选择出口：
+ *   1. 已配置 ISP 时默认选择 ISP，也可切换到地区组或「手动选择」。
+ *   2. 未配置 ISP 时也可直接使用地区组或「手动选择」，保留 REJECT 选项。
+ *   3. 保留原 AI UDP/QUIC 规则：ISP 未启用 UDP 时，AI 仅放行 TCP。
  * ISP_CHAIN=true 时，由「前置代理」连接 ISP，最终出口仍由配置的 ISP 提供。
  * 注意：不要把填了账号密码的脚本上传到公开仓库。
  *
@@ -813,6 +813,8 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const lowGroups = active(lowMembers) ? ["低倍率节点"] : [];
     const defaultSelector = ["延迟自动", "故障转移", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
     const defaultProxies = ["选择节点", "延迟自动", ...highGroups, ...regions, ...lowGroups, "手动选择"];
+    // AI 可独立切换地区；ISP 仅作为优先候选，不再限制其他出口。
+    const aiChoices = [...new Set([...aiNodeProxies, ...regions, "手动选择", "REJECT"])];
     const manual = candidates("", [], providerNames, false, true);
     manual.proxies = ["负载均衡(散列)", "负载均衡(轮询)", ...(manual.proxies || []).filter(n=>n!=="REJECT")];
     const frontExclusions = [...sharedExclusions, landingKeywordSource];
@@ -832,9 +834,9 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const sel = pick;
     allGroups.push(
         sel("静态资源", K + "Cloudflare.png", defaultProxies),
-        sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", aiNodeProxies),
-        sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", aiNodeProxies),
-        sel("AI服务", K + "AI.png", aiNodeProxies),
+        sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices]),
+        sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices]),
+        sel("AI服务", K + "AI.png", [...aiChoices]),
         sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
         sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
         sel("开发服务", K + "Proxy.png", defaultProxies),
@@ -911,8 +913,7 @@ function main(config) {
     config = {...config, proxies:deduplicatedProxies};
     if (config["proxy-providers"]) config["proxy-providers"] = originalProviders;
     const landingOn = Boolean((landing || ispName) && (providerNames.length || deduplicatedProxies.some(p=>ispRegex.test(p.name))));
-    const aiNodeProxies = ispName ? [ispName, "REJECT"] : ["REJECT"];
-    if (!ispRequested) aiNodeProxies.push(manualAIGroup);
+    const aiNodeProxies = ispName ? [ispName] : [];
     const frontExcluded = new Set();
     // 已存在的 FRP 专用策略组可能使用不带 FRP 字样的节点名。
     const frpNames = new Set(sourceGroups.filter(g => /(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(g.name)).map(g=>g.name));
