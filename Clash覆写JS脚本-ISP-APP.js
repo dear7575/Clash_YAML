@@ -1,0 +1,1022 @@
+/**
+ * Clash 覆写 JS 脚本（修订版）
+ * 原作者：powerfullz  /  自用版：dear7575
+ *
+ * ===== 使用 IPRoyal ISP 代理 =====
+ * 只需要填下面 ispProxy 的 server / port / username / password。
+ * ChatGPT、Claude、AI服务均可独立手动选择出口：
+ *   1. 已配置 ISP 时默认选择 ISP，也可切换到地区组或「手动选择」。
+ *   2. 未配置 ISP 时也可直接使用地区组或「手动选择」，保留 REJECT 选项。
+ *   3. 保留原 AI UDP/QUIC 规则：ISP 未启用 UDP 时，AI 仅放行 TCP。
+ * ISP_CHAIN=true 时，由「前置代理」连接 ISP，最终出口仍由配置的 ISP 提供。
+ * 注意：不要把填了账号密码的脚本上传到公开仓库。
+ *
+ * 传入参数（Sub-Store 用 #loadbalance=true&landing=true 传；Clash Party 等不支持传参，直接改下面的默认值）：
+ * - loadbalance: 地区组用负载均衡（默认 false）
+ * - landing:     启用落地节点功能（默认 false；注入了 ISP 节点时自动开启）
+ * - ipv6:        同时设置内核和 DNS IPv6；未传时沿用输入值，均未设置时为 false
+ * - full:        输出完整基础配置，用于纯内核启动（默认 false）
+ * - keepalive:   启用 tcp-keep-alive（默认 true）
+ * - fakeip:      DNS 使用 FakeIP（默认 true；false 则用 redir-host）
+ * - blockstun:   拦截含 stun 的域名及 3478/5349 端口（默认 true；需要使用 TURN 通话时可关闭）
+ */
+
+// ===================== ISP 节点配置（只改这里） =====================
+const FRONT_GROUP = "前置代理";
+// false = Clash 直连 ISP 代理（本机直连能通时用，和指纹浏览器一样）
+// true  = 先走「前置代理」组再连 ISP（本机直连不通 / 需要隐藏本机 IP 时用）
+const ISP_CHAIN = false;
+const ispProxy = {
+    name: "🇺🇸 美国ISP-落地",
+    type: "socks5",
+    server: "",          // ISP 的 SOCKS5 地址
+    port: 12324,         // 以 IPRoyal 后台显示的 SOCKS5 端口为准
+    username: "",
+    password: "",
+    udp: false           // 服务商明确支持 UDP ASSOCIATE 时可开启
+};
+const manualAIGroup = "手动使用「选择节点」";
+const managedGroupKey = "x-clash-isp-generated";
+
+// ===================== 参数解析 =====================
+const inArg = typeof $arguments !== 'undefined' ? $arguments : {};
+
+function parseBool(value) {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") return value.toLowerCase() === "true" || value === "1";
+    return false;
+}
+
+// 传入则按传入值解析，未传入用默认值（修复原 `parseBool(x) || true` 无法关闭的问题）
+function getBoolArg(value, defaultValue) {
+    if (value === undefined || value === null || value === "") return defaultValue;
+    return parseBool(value);
+}
+
+const loadBalance = getBoolArg(inArg.loadbalance, false),
+    landing = getBoolArg(inArg.landing, false),
+    ipv6Enabled = getBoolArg(inArg.ipv6, false),
+    fullConfig = getBoolArg(inArg.full, false),
+    keepAliveEnabled = getBoolArg(inArg.keepalive, true),
+    fakeIPEnabled = getBoolArg(inArg.fakeip, true),
+    blockStun = getBoolArg(inArg.blockstun, true);
+
+// ===================== 关键字 / 过滤规则 =====================
+// ISP / 家宽 / 落地类节点关键字
+const landingKeywordSource = "家宽|家庭|家庭宽带|商宽|商业宽带|星链|Starlink|落地";
+const ispRegex = new RegExp(landingKeywordSource, "i");
+
+// 低倍率 / 高倍率
+const lowCostKeywordSource = "低倍率|省流|大流量|实验性";
+const highCostKeywordSource = "高倍率|高速|旗舰|专线|VIP|Premium";
+const multiplierNumberSource = "\\d+(?:\\.\\d+)?";
+const lowMultiplierValueSource = "0(?:\\.\\d+)?";
+const highMultiplierValueSource = "(?:1\\.(?:0*[1-9]\\d*)|(?:[2-9]\\d*|1\\d+)(?:\\.\\d+)?)";
+
+function buildMultiplierSource(value) {
+    // 小数点属于数字；1.0x 和 0.5x 都只能从完整倍率开头匹配。
+    const left = "(?:^|[^\\dA-Za-z.])", right = "(?=$|[^\\dA-Za-z.])";
+    return [
+        left + "[x×]\\s*" + value + right,
+        left + value + "\\s*[x×]" + right,
+        "倍率\\s*[:：]?\\s*" + value + right,
+        left + value + "\\s*倍率" + right
+    ].join("|");
+}
+function costPattern(value, keywords) {
+    const numeric = buildMultiplierSource(value);
+    // 节点明确标注倍率时，按数值归类，避免 VIP 1x 被计入高倍率。
+    return "(?:" + numeric + ")|^(?!.*(?:" + buildMultiplierSource(multiplierNumberSource) + ")).*(?:" + keywords + ")";
+}
+const lowCostMatchSource = costPattern(lowMultiplierValueSource, lowCostKeywordSource);
+const highCostMatchSource = costPattern(highMultiplierValueSource, highCostKeywordSource);
+const nonProxyKeywordSource = "DIRECTLY|DIRECT|过期|到期|官网|测速|订阅|重置|网址|失效|Expire|Expired|Invalid";
+const leadingTrafficInfoSource = "(?:^|[\\s|])(?:剩余|套餐|流量|Traffic|Remaining)";
+
+// ===================== 地区元数据 =====================
+const K = "https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/";
+const KT = "https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/";
+const KR = "https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/";
+const V = "https://fastly.jsdelivr.net/gh/clash-verge-rev/clash-verge-rev.github.io@main/docs/assets/icons/flags/";
+const TW = "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/";
+
+const region = (flag, pattern, icon) => ({flag, pattern, icon});
+
+// 顺序即匹配优先级：更具体的放前面（如印度尼西亚必须在印度之前，否则「印度尼西亚」会被判成印度）
+const countriesMeta = {
+    "香港": region("🇭🇰", "(?i)香港|深港|沪港|(?:^|[^一-龥])港(?=$|[^一-龥])|\\bHK\\b|Hong ?Kong|🇭🇰", K + "Hong_Kong.png"),
+    "澳门": region("🇲🇴", "(?i)澳门|\\bMO\\b|Macau|Macao|🇲🇴", K + "Macao.png"),
+    "台湾": region("🇹🇼", "(?i)台北|台中|台南|台湾|新北|彰化|\\bTW\\b|Taiwan|🇹🇼", K + "Taiwan.png"),
+    "新加坡": region("🇸🇬", "(?i)新加坡|狮城|\\bSG\\b|Singapore|🇸🇬", K + "Singapore.png"),
+    "日本": region("🇯🇵", "(?i)日本|川日|东京|大阪|泉日|埼玉|沪日|深日|\\bJP\\b|Japan|🇯🇵", K + "Japan.png"),
+    "韩国": region("🇰🇷", "(?i)\\bKR\\b|\\bKOR\\b|Korea|首尔|韩国|韓國|(?:^|[^一-龥])[韩韓](?=$|[^一-龥])|🇰🇷", K + "Korea.png"),
+    "美国": region("🇺🇸", "(?i)美国|(?:^|[^一-龥])美(?=$|[^一-龥])|硅谷|洛杉矶|圣何塞|\\bUS\\b|\\bUSA\\b|United States|America|🇺🇸", K + "United_States.png"),
+    "加拿大": region("🇨🇦", "(?i)加拿大|多伦多|温哥华|\\bCA\\b|\\bCAN\\b|Canada|🇨🇦", K + "Canada.png"),
+    "英国": region("🇬🇧", "(?i)英国|伦敦|曼城|\\bUK\\b|\\bGB\\b|United Kingdom|🇬🇧", K + "United_Kingdom.png"),
+    "澳大利亚": region("🇦🇺", "(?i)澳洲|澳大利亚|悉尼|墨尔本|\\bAU\\b|Australia|🇦🇺", K + "Australia.png"),
+    "德国": region("🇩🇪", "(?i)德国|(?:^|[^一-龥])德(?=$|[^一-龥])|法兰克福|\\bDE\\b|\\bGER\\b|Germany|🇩🇪", K + "Germany.png"),
+    "法国": region("🇫🇷", "(?i)法国|(?:^|[^一-龥])法(?=$|[^一-龥])|巴黎|\\bFR\\b|France|🇫🇷", K + "France.png"),
+    "俄罗斯": region("🇷🇺", "(?i)俄罗斯|(?:^|[^一-龥])俄(?=$|[^一-龥])|莫斯科|\\bRU\\b|\\bRUS\\b|Russia|🇷🇺", K + "Russia.png"),
+    "泰国": region("🇹🇭", "(?i)泰国|(?:^|[^一-龥])泰(?=$|[^一-龥])|曼谷|\\bTH\\b|Thailand|🇹🇭", K + "Thailand.png"),
+    "印度尼西亚": region("🇮🇩", "(?i)印尼|印度尼西亚|雅加达|\\bID\\b|Indonesia|🇮🇩", V + "id.svg"),
+    "印度": region("🇮🇳", "(?i)印度|孟买|\\bIN\\b|\\bIND\\b|India|🇮🇳", K + "India.png"),
+    "马来西亚": region("🇲🇾", "(?i)马来西亚|马来|吉隆坡|\\bMY\\b|Malaysia|🇲🇾", K + "Malaysia.png"),
+    "荷兰": region("🇳🇱", "(?i)荷兰|阿姆斯特丹|\\bNL\\b|Netherlands|🇳🇱", V + "nl.svg"),
+    "瑞士": region("🇨🇭", "(?i)瑞士|苏黎世|\\bCH\\b|Switzerland|🇨🇭", V + "ch.svg"),
+    "瑞典": region("🇸🇪", "(?i)瑞典|斯德哥尔摩|\\bSE\\b|Sweden|🇸🇪", V + "se.svg"),
+    "挪威": region("🇳🇴", "(?i)挪威|奥斯陆|\\bNO\\b|Norway|🇳🇴", V + "no.svg"),
+    "芬兰": region("🇫🇮", "(?i)芬兰|赫尔辛基|\\bFI\\b|Finland|🇫🇮", KT + "Finland.png"),
+    "丹麦": region("🇩🇰", "(?i)丹麦|哥本哈根|\\bDK\\b|Denmark|🇩🇰", V + "dk.svg"),   // 修复：原图标 URL 缺 clash-verge-rev/ 路径
+    "意大利": region("🇮🇹", "(?i)意大利|米兰|罗马|\\bIT\\b|Italy|🇮🇹", V + "it.svg"),
+    "西班牙": region("🇪🇸", "(?i)西班牙|马德里|\\bES\\b|\\bESP\\b|Spain|🇪🇸", V + "es.svg"),
+    "奥地利": region("🇦🇹", "(?i)奥地利|维也纳|\\bAT\\b|Austria|🇦🇹", V + "at.svg"),
+    "比利时": region("🇧🇪", "(?i)比利时|布鲁塞尔|\\bBE\\b|Belgium|🇧🇪", V + "be.svg"),
+    "菲律宾": region("🇵🇭", "(?i)菲律宾|马尼拉|\\bPH\\b|Philippines|🇵🇭", KT + "Philippines.png"),
+    "阿根廷": region("🇦🇷", "(?i)阿根廷|布宜诺斯|\\bAR\\b|Argentina|🇦🇷", KT + "Argentina.png"),
+    "越南": region("🇻🇳", "(?i)越南|河内|胡志明|\\bVN\\b|Vietnam|🇻🇳", V + "vn.svg"),
+    "巴西": region("🇧🇷", "(?i)巴西|圣保罗|里约|\\bBR\\b|Brazil|🇧🇷", KT + "Brazil.png"),
+    "罗马尼亚": region("🇷🇴", "(?i)罗马尼亚|布加勒斯特|\\bRO\\b|Romania|🇷🇴", KR + "Romania.png"),
+    "波兰": region("🇵🇱", "(?i)波兰|华沙|\\bPL\\b|Poland|🇵🇱", KR + "Poland.png"),
+    "土耳其": region("🇹🇷", "(?i)土耳其|伊斯坦布尔|\\bTR\\b|Turkey|🇹🇷", KR + "Turkey.png"),
+    "爱尔兰": region("🇮🇪", "(?i)爱尔兰|都柏林|\\bIE\\b|Ireland|🇮🇪", KR + "Ireland.png"),
+    "捷克": region("🇨🇿", "(?i)捷克|布拉格|\\bCZ\\b|Czech|🇨🇿", KR + "Czech_Republic.png"),
+    "新西兰": region("🇳🇿", "(?i)新西兰|奥克兰|\\bNZ\\b|New Zealand|🇳🇿", KR + "New_Zealand.png"),
+    "南非": region("🇿🇦", "(?i)南非|开普敦|\\bZA\\b|South Africa|🇿🇦", KR + "South_Africa.png"),
+    "墨西哥": region("🇲🇽", "(?i)墨西哥|墨西哥城|\\bMX\\b|Mexico|🇲🇽", KR + "Mexico.png"),
+    "以色列": region("🇮🇱", "(?i)以色列|特拉维夫|\\bIL\\b|Israel|🇮🇱", KR + "Israel.png"),
+    "葡萄牙": region("🇵🇹", "(?i)葡萄牙|里斯本|\\bPT\\b|Portugal|🇵🇹", KR + "Portugal.png"),
+    // 区域标签放最后，避免带国家的节点被宽泛规则提前命中
+    "欧洲": region("🇪🇺", "(?i)欧洲|欧盟|\\bEU\\b|Europe|🇪🇺", TW + "1f1ea-1f1fa.svg"),
+    "联合国": region("🇺🇳", "(?i)联合国|\\bUN\\b|United Nations|🇺🇳", TW + "1f1fa-1f1f3.svg")
+};
+
+const unclassifiedCountryIcon = K + "Nfcloud.png";
+
+function normalizeCountryPattern(pattern) {
+    return pattern.replace(/^\(\?i\)/, '').replace(/\\b([A-Z]{2,3})\\b/g, '(?:^|[^A-Za-z])$1(?=$|[^A-Za-z])');
+}
+
+const countryOrder = Object.keys(countriesMeta);
+const countryMatchSource = Object.values(countriesMeta).map(m => normalizeCountryPattern(m.pattern)).join("|");
+
+const flagCompiledRegex = Object.entries(countriesMeta).map(([country, meta]) => ({
+    country,
+    flag: meta.flag,
+    regex: new RegExp(normalizeCountryPattern(meta.pattern), 'i')
+}));
+const existingFlagRegex = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
+
+// ===================== 规则集 =====================
+const GEO = "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo";
+const LOYAL = "https://fastly.jsdelivr.net/gh/Loyalsoldier/clash-rules@release";
+const B7 = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash";
+
+// MetaCubeX mrs：key 为 provider 名，name 为 geosite/geoip 文件名
+const geosite = (key, name = key) => ({
+    type: "http", format: "mrs", behavior: "domain", interval: 86400,
+    url: `${GEO}/geosite/${name}.mrs`, path: `./ruleset/${key}.mrs`
+});
+const geoip = (key, name = key) => ({
+    type: "http", format: "mrs", behavior: "ipcidr", interval: 86400,
+    url: `${GEO}/geoip/${name}.mrs`, path: `./ruleset/${key}.mrs`
+});
+const loyal = (key, behavior = "domain") => ({
+    type: "http", behavior, format: "yaml", interval: 86400,
+    url: `${LOYAL}/${key}.txt`, path: `./ruleset/${key}.yaml`
+});
+const b7 = (key, dir) => ({
+    type: "http", behavior: "classical", format: "yaml", interval: 86400,
+    url: `${B7}/${dir}/${dir}.yaml`, path: `./ruleset/${key}.yaml`
+});
+const inline = payload => ({type: "inline", behavior: "domain", payload});
+
+// 钱包 / 银行 / 交易所独立分组。仅列已确认的品牌域名，包含其子域名。
+// 共享的登录、风控、RPC、支付服务不强行归属单一钱包，避免互相抢流量。
+// iFAST GB 为同一服务；Krak 与 Kraken 的共享接口无法只凭域名区分 App。
+const walletServices = [
+    {name:"Wise", key:"wallet-wise", domains:["wise.com", "transferwise.com", "wiseturkiye.com.tr"], hosts:["public.envoy.tw.ee", "consumer-onboarding-service.envoy.tw.ee", "wise-app.sng.link"], apps:["com.transferwise.android"], source:"https://docs.wise.com/guides/developer"},
+    {name:"PlasmaOne", key:"wallet-plasmaone", domains:["plasma.org", "plasma.to"], hosts:["plasmaone.onelink.me"], apps:["to.plasma.one.application"], source:"https://www.plasma.org/"},
+    {name:"Krak", key:"wallet-krak", domains:["krak.app"], apps:["com.kraken.pay.app"], source:"https://www.krak.app/"},
+    {name:"Lava", key:"wallet-lava", domains:["lava.xyz", "lava.mobi"], apps:["com.lavamobile"], source:"https://app.lava.xyz/"},
+    {name:"SafePal", key:"wallet-safepal", domains:["safepal.com", "safepal.io"], hosts:["safepalsupport.zendesk.com"], apps:["io.safepal.wallet"], source:"https://www.safepal.com/en/download"},
+    {name:"币安", key:"wallet-binance", domains:["binance.com", "bnbstatic.com", "binance.vision"], apps:["com.binance.dev"], source:"https://developers.binance.com/en/docs/products/spot/rest-api"},
+    {name:"Neverless", key:"wallet-neverless", domains:["neverless.com"], apps:["money.boku.android"], source:"https://neverless.com/"},
+    {name:"iFAST GB", key:"wallet-ifastgb", domains:["ifastgb.com"], apps:["com.ifast.gb", "com.ifast.dtb"], source:"https://api-collection.ifastgb.com/"},
+    {name:"欧易", key:"wallet-okx", domains:["okx.com", "okex.org"], hosts:["static.coinall.ltd", "static.jingyunyilian.com", "static.okx.ac", "static.okx.cab", "static.okx.pro", "static.okx.reise", "www.okx.ai"], apps:["com.okinc.okex.gp", "com.okx.wallet"], source:"https://www.okx.com/docs-v5/en/"},
+    {name:"Kraken", key:"wallet-kraken", domains:["kraken.com"], hosts:["services.payward.com", "k.k.xyz", "w.k.xyz"], apps:["com.kraken.invest.app", "com.kraken.trade", "com.kraken.superwallet"], source:"https://docs.kraken.com/"},
+    {name:"Bitget Wallet", key:"wallet-bitget", domains:["web3.bitget.com", "portal-web3.bitget.com", "web3.bitget.cloud", "web3.bitget.site", "web3.bgw.live", "web3.bgw.world", "web3.bknode.vip", "bitkeep.com", "bitkeep.vip", "bitkeep.io", "bitkeep.fun", "bgwapi.io", "bkcode.vip"], hosts:["web-ssr.bitkeep.zone", "newshare.bwb.global", "cdn.jjdsn.site", "static-web.jjdsn.vip", "bitgetwallet.onelink.me"], apps:["com.bitkeep.wallet"], source:"https://web3.bitget.com/en/docs/authentication"},
+    {name:"Bybit", key:"wallet-bybit", domains:["bybit.com", "bytick.com", "bybit.tr", "bybit.kz", "bybitgeorgia.ge", "bybit.ae", "bybit.eu", "bybit.id", "bycsi.com"], hosts:["api.manepa.jp", "api-testnet.manepa.jp", "api.spark-fintech.com", "api-testnet.spark-fintech.com", "bybit.zendesk.com"], apps:["com.bybit.app"], source:"https://bybit-exchange.github.io/docs/v5/guide"}
+];
+
+// Android 本机代理可按包名识别 App；共享 RPC / 登录 / 新域名仍跟随发起连接的 App。
+// 浏览器和无法识别包名的连接，再按下方域名规则分组。
+// 不支持 UDP 的已选出口会被 Mihomo 跳过，因此紧跟 REJECT，避免落到后续直连规则。
+function buildWalletRules() {
+    const rules = [];
+    for (const service of walletServices) {
+        for (const app of service.apps || []) {
+            rules.push("PROCESS-NAME," + app + "," + service.name, "PROCESS-NAME," + app + ",REJECT");
+        }
+    }
+    for (const service of walletServices) {
+        rules.push("RULE-SET," + service.key + "," + service.name, "RULE-SET," + service.key + ",REJECT");
+    }
+    return rules;
+}
+
+const ruleProviders = {
+    ...Object.fromEntries(walletServices.map(service => [
+        service.key, inline([...service.domains.map(domain => "+." + domain), ...(service.hosts || [])])
+    ])),
+    "overseas-ai-extra": inline([
+        "+.lovable.dev", "+.bolt.new", "+.v0.app", "+.v0.dev", "+.replit.com", "+.augmentcode.com",
+        "+.ampcode.com", "+.kilo.ai", "+.kilocode.ai", "+.aider.chat",
+        "+.character.ai", "+.pi.ai", "+.you.com", "+.genspark.ai",
+        "+.runwayml.com", "+.ideogram.ai", "+.leonardo.ai", "+.lumalabs.ai", "+.pika.art", "+.suno.com",
+        "+.udio.com", "+.krea.ai", "+.heygen.com", "+.synthesia.io", "+.gamma.app",
+        "firefly.adobe.com", "firefly-api.adobe.io",
+        "+.together.ai", "api.together.xyz", "+.fireworks.ai", "+.replicate.com", "+.replicate.delivery",
+        "+.fal.ai", "+.fal.run", "+.fal.media", "+.stability.ai"
+    ]),
+    "github-domains": inline([
+        "+.github.com", "+.githubusercontent.com", "+.githubassets.com", "+.github.io", "+.github.dev", "+.ghcr.io"
+    ]),
+    "ibkr-domains": inline([
+        "+.interactivebrokers.com", "+.ibkr.com", "+.ibkr.co.uk", "+.interactivebrokers.com.hk",
+        "+.interactivebrokers.com.sg", "+.interactivebrokers.co.uk", "+.interactivebrokers.ie",
+        "+.interactivebrokers.ca", "+.interactivebrokers.com.au", "+.interactivebrokers.co.jp",
+        "+.interactivebrokers.co.in", "+.ibllc.com", "+.ibllc.com.cn"
+    ]),
+    "schwab-domains": inline(["+.schwab.com", "+.thinkorswim.com"]),
+
+    // MetaCubeX geosite
+    "bahamut-mrs": geosite("bahamut-mrs", "bahamut"),
+    "tiktok-mrs": geosite("tiktok-mrs", "tiktok"),
+    "netflix-mrs": geosite("netflix-mrs", "netflix"),
+    "gitlab": geosite("gitlab"),
+    "aws": geosite("aws"),
+    "azure": geosite("azure"),
+    "digitalocean": geosite("digitalocean"),
+    "heroku": geosite("heroku"),
+    "dropbox": geosite("dropbox"),
+    "category-dev": geosite("category-dev"),
+    "category-ads-all": geosite("category-ads-all"),
+    "category-ai-chat-!cn": geosite("category-ai-chat-!cn"),
+    "youtube": geosite("youtube"),
+    "google-mrs": geosite("google-mrs", "google"),
+    "telegram-mrs": geosite("telegram-mrs", "telegram"),
+    "whatsapp": geosite("whatsapp"),
+    "cloudflare": geosite("cloudflare"),
+    "microsoft-mrs": geosite("microsoft-mrs", "microsoft"),
+    "apple-mrs": geosite("apple-mrs", "apple"),
+    "facebook": geosite("facebook"),
+    "instagram": geosite("instagram"),
+    "twitter": geosite("twitter"),
+    "linkedin": geosite("linkedin"),
+    "hulu": geosite("hulu"),
+    "disney": geosite("disney"),
+    "hbo": geosite("hbo"),
+    "amazon": geosite("amazon"),
+    "steam": geosite("steam"),
+    "epicgames": geosite("epicgames"),
+    "ea": geosite("ea"),
+    "ubisoft": geosite("ubisoft"),
+    "blizzard": geosite("blizzard"),
+    "coursera": geosite("coursera"),
+    "edx": geosite("edx"),
+    "udemy": geosite("udemy"),
+    "khanacademy": geosite("khanacademy"),
+    "category-scholar-!cn": geosite("category-scholar-!cn"),
+    "paypal": geosite("paypal"),
+    "visa": geosite("visa"),
+    "mastercard": geosite("mastercard"),
+    "stripe": geosite("stripe"),
+    "wise": geosite("wise"),
+    "geolocation-!cn": geosite("geolocation-!cn"),
+    "geolocation-cn": geosite("geolocation-cn"),
+    "openai-mrs": geosite("openai-mrs", "openai"),
+    "anthropic-mrs": geosite("anthropic-mrs", "anthropic"),
+    "onedrive-mrs": geosite("onedrive-mrs", "onedrive"),
+    // MetaCubeX geoip
+    "private-mrs": geoip("private-mrs", "private"),
+    "cn-mrs": geoip("cn-mrs", "cn"),
+
+    // 广告
+    "ByteDanceAd": {
+        type: "http", format: "text", behavior: "classical", interval: 86400,
+        url: "https://raw.githubusercontent.com/henrysha1989/shadowrocket-adr-rules/clash-ios/mihomo/bytedance-ad.list",
+        path: "./ruleset/ByteDanceAd.list"
+    },
+    "BanAD": {
+        type: "http", format: "text", behavior: "classical", interval: 86400,
+        url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list",
+        path: "./ruleset/BanAD.list"
+    },
+    "AntiAd": {
+        type: "http", format: "yaml", behavior: "domain", interval: 86400,
+        url: "https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-clash.yaml",
+        path: "./ruleset/anti-ad-clash.yaml"
+    },
+    "SukkaReject": {
+        type: "http", format: "text", behavior: "classical", interval: 86400,
+        url: "https://ruleset.skk.moe/Clash/non_ip/reject.txt",
+        path: "./ruleset/skk-reject.txt"
+    },
+
+    // blackmatrix7
+    "applemusic": b7("applemusic", "AppleMusic"),
+    "discord": b7("discord", "Discord"),
+    "wikipedia": b7("wikipedia", "Wikipedia"),
+    "reddit": b7("reddit", "Reddit"),
+
+    // Sukka
+    "StaticResources": {
+        type: "http", behavior: "domain", format: "text", interval: 86400,
+        url: "https://ruleset.skk.moe/Clash/domainset/cdn.txt", path: "./ruleset/StaticResources.txt"
+    },
+    "CDNResources": {
+        type: "http", behavior: "classical", format: "text", interval: 86400,
+        url: "https://ruleset.skk.moe/Clash/non_ip/cdn.txt", path: "./ruleset/CDNResources.txt"
+    },
+
+    // Loyalsoldier
+    "reject": loyal("reject"),
+    "icloud": loyal("icloud"),
+    "apple": loyal("apple"),
+    "proxy": loyal("proxy"),
+    "direct": loyal("direct"),
+    "private": loyal("private"),
+    "gfw": loyal("gfw"),
+    "tld-not-cn": loyal("tld-not-cn"),
+    "cncidr": loyal("cncidr", "ipcidr"),
+    "lancidr": loyal("lancidr", "ipcidr"),
+    "applications": loyal("applications", "classical")
+};
+
+const initialRules = [
+    // IP 检测探针跟随选择节点
+    "DOMAIN,2026.ip138.com,选择节点",
+    "DOMAIN,my.ip.cn,选择节点",
+    ...(blockStun ? [
+        "DOMAIN-KEYWORD,stun,REJECT",
+        "DST-PORT,3478,REJECT",
+        "DST-PORT,5349,REJECT"
+    ] : [])
+];
+
+function buildAIRules(allowISPUDP) {
+    const targets = [
+        ["RULE-SET,openai-mrs", "ChatGPT"],
+        ["RULE-SET,anthropic-mrs", "Claude"],
+        ["DOMAIN-KEYWORD,nexus-websocket-", "Claude"],
+        ["RULE-SET,category-ai-chat-!cn", "AI服务"],
+        ["RULE-SET,overseas-ai-extra", "AI服务"]
+    ];
+    const result = [];
+    for (const [condition, group] of targets) {
+        const allowed = allowISPUDP ? condition : `AND,((NETWORK,TCP),(${condition}))`;
+        result.push(`${allowed},${group}`);
+        // Mihomo 会跳过不支持 UDP 的出站，必须在通用代理和直连之前接住同一条件。
+        result.push(`${condition},REJECT`);
+    }
+    return result;
+}
+
+const safetyAndSSHRules = [
+    // -------- 广告与隐私拦截 --------
+    "RULE-SET,category-ads-all,广告拦截",
+    "RULE-SET,reject,广告拦截",
+    "RULE-SET,ByteDanceAd,广告拦截",
+    "RULE-SET,BanAD,广告拦截",
+    "RULE-SET,AntiAd,广告拦截",
+    "RULE-SET,SukkaReject,广告拦截",
+    "DOMAIN-KEYWORD,pangolin,广告拦截",
+    "DOMAIN-SUFFIX,pglstatp-toutiao.com,广告拦截",
+    "DOMAIN-SUFFIX,pglstatp-toutiao-b.com,广告拦截",
+    "DOMAIN-KEYWORD,-ad-sign.byteimg.com,广告拦截",
+    "DOMAIN-SUFFIX,zlink.ugsdk.cn,广告拦截",
+    "DOMAIN-REGEX,^ads[0-9]+-normal\\.zijieapi\\.com$,广告拦截",
+
+    // AI 和拦截规则优先；其余 TCP/22 统一交给 SSH 分组，包括已知业务域名。
+    "AND,((NETWORK,TCP),(DST-PORT,22)),SSH(22端口)"
+];
+
+const serviceRules = [
+    // -------- 券商服务 --------
+    "RULE-SET,ibkr-domains,盈透服务",
+    "RULE-SET,schwab-domains,嘉信服务",
+
+    // -------- 开发服务 --------
+    "RULE-SET,category-dev,开发服务",
+    "RULE-SET,github-domains,开发服务",
+    "RULE-SET,gitlab,开发服务",
+    "RULE-SET,aws,开发服务",
+    "RULE-SET,azure,开发服务",
+    "RULE-SET,digitalocean,开发服务",
+    "RULE-SET,heroku,开发服务",
+    "RULE-SET,dropbox,开发服务",
+
+    // -------- 通讯与社交 --------
+    "RULE-SET,telegram-mrs,社交通讯",
+    "RULE-SET,discord,社交通讯",
+    "RULE-SET,whatsapp,社交通讯",
+    "RULE-SET,facebook,社交通讯",
+    "RULE-SET,instagram,社交通讯",
+    "RULE-SET,twitter,社交通讯",
+    "RULE-SET,linkedin,社交通讯",
+    "RULE-SET,reddit,社交通讯",
+    "RULE-SET,wikipedia,选择节点",
+
+    // -------- 内容与流媒体 --------
+    "RULE-SET,youtube,媒体服务",
+    "RULE-SET,tiktok-mrs,媒体服务",
+    "RULE-SET,netflix-mrs,媒体服务",
+    "GEOSITE,SPOTIFY,媒体服务",
+    "RULE-SET,hulu,媒体服务",
+    "RULE-SET,disney,媒体服务",
+    "RULE-SET,hbo,媒体服务",
+    "RULE-SET,bahamut-mrs,媒体服务",
+    "RULE-SET,amazon,选择节点",
+
+    // -------- 教育、游戏与专项 --------
+    "RULE-SET,coursera,选择节点",
+    "RULE-SET,edx,选择节点",
+    "RULE-SET,udemy,选择节点",
+    "RULE-SET,khanacademy,选择节点",
+    "RULE-SET,category-scholar-!cn,选择节点",
+    "RULE-SET,steam,选择节点",
+    "RULE-SET,epicgames,选择节点",
+    "RULE-SET,ea,选择节点",
+    "RULE-SET,ubisoft,选择节点",
+    "RULE-SET,blizzard,选择节点",
+
+    // -------- 系统、云盘与生态 --------
+    "RULE-SET,google-mrs,谷歌服务",
+    "RULE-SET,microsoft-mrs,微软服务",
+    "RULE-SET,onedrive-mrs,微软服务",
+    "RULE-SET,apple-mrs,苹果服务",
+    "RULE-SET,applemusic,苹果服务",
+    "RULE-SET,icloud,苹果服务",
+    "RULE-SET,apple,苹果服务",
+
+    // -------- 金融与支付 --------
+    "RULE-SET,paypal,选择节点",
+    "RULE-SET,visa,选择节点",
+    "RULE-SET,mastercard,选择节点",
+    "RULE-SET,stripe,选择节点",
+    "RULE-SET,wise,选择节点"
+];
+
+const generalRules = [
+    // -------- 应用、内网与国内直连 --------
+    // 注意：private-mrs / cn-mrs 刻意不加 no-resolve，与原脚本保持一致。
+    // 这样未命中的域名会先经代理 DoH 解析再比对 IP 段，DNS 泄漏检测表现和原脚本相同
+    "RULE-SET,applications,直连",
+    "RULE-SET,private-mrs,直连",
+    "RULE-SET,private,直连",
+    "RULE-SET,geolocation-cn,直连",
+    "RULE-SET,cn-mrs,直连",
+    "RULE-SET,direct,直连",
+
+    // 业务、内网及国内直连优先。Cloudflare 仅按域名分类，共享 IP 不能区分客户站点。
+    "RULE-SET,cloudflare,静态资源",
+    "RULE-SET,StaticResources,静态资源",
+    "RULE-SET,CDNResources,静态资源",
+
+    // -------- 代理与 IP 兜底 --------
+    "RULE-SET,proxy,选择节点",
+    "RULE-SET,gfw,选择节点",
+    "RULE-SET,tld-not-cn,选择节点",
+    "RULE-SET,geolocation-!cn,选择节点",
+    "GEOSITE,GFW,选择节点",
+    "GEOIP,TELEGRAM,社交通讯,no-resolve",
+    "GEOIP,NETFLIX,媒体服务,no-resolve",
+    "RULE-SET,cncidr,直连,no-resolve",
+    "RULE-SET,lancidr,直连,no-resolve",
+    "MATCH,选择节点"
+];
+
+// ===================== 嗅探 / DNS / GEO =====================
+const snifferConfig = {
+    "enable": true,
+    "force-dns-mapping": true,
+    "override-destination": false,
+    "sniff": {
+        "TLS": {"ports": [443, 8443]},
+        "HTTP": {"ports": [80, 8080, 8880]},
+        "QUIC": {"ports": [443, 8443]}
+    },
+    // 修复：原来写的 "Mijia Cloud" 不是域名，无效
+    "skip-domain": ["dlg.io.mi.com", "+.push.apple.com"]
+};
+
+const bootstrapDns = ["tls://223.5.5.5"];
+
+
+const baseDnsConfig = {
+    "enable": true,
+    "ipv6": ipv6Enabled,
+    "prefer-h3": false,
+    "enhanced-mode": "redir-host",
+    "default-nameserver": bootstrapDns,
+    "nameserver": [
+        "https://1.1.1.1/dns-query#选择节点",
+        "https://8.8.8.8/dns-query#选择节点"
+    ],
+    "proxy-server-nameserver": bootstrapDns
+};
+
+const dnsConfig2 = {
+    ...baseDnsConfig,
+    "enhanced-mode": "fake-ip",
+    "fake-ip-filter": [
+        "geosite:private",
+        "geosite:connectivity-check",
+        "geosite:cn",
+        "dlg.io.mi.com",      // 修复：原来 fake-ip-filter 写成 dig.io.mi.com，与嗅探跳过的 dlg 不一致
+        "localhost.ptlogin2.qq.com",
+        "*.icloud.com",
+        "*.stun.*.*",
+        "*.stun.*.*.*"
+    ]
+};
+
+function buildDns(input, ipv6) {
+    const defaults = fakeIPEnabled ? dnsConfig2 : baseDnsConfig;
+    const dns = {...input, ...defaults, ipv6};
+    if (fakeIPEnabled) {
+        // 白名单和 rule 模式的规则语义不同，保留用户原表；默认黑名单可以合并。
+        const mode = input["fake-ip-filter-mode"] || "blacklist";
+        dns["fake-ip-filter"] = mode === "blacklist"
+            ? [...new Set([...(input["fake-ip-filter"] || []), ...defaults["fake-ip-filter"]])]
+            : (input["fake-ip-filter"] || []);
+    }
+    return dns;
+}
+
+function buildSniffer(input) {
+    return {
+        ...input, ...snifferConfig,
+        sniff: {...snifferConfig.sniff, ...input.sniff},
+        "skip-domain": [...new Set([...(input["skip-domain"] || []), ...snifferConfig["skip-domain"]])]
+    };
+}
+
+/**
+ * 在内置出口约束之后保留独立组、域名和规则源，并维护订阅原有代理链。
+ *
+ * @param {Object} config 含原订阅规则的配置
+ * @param {Array} proxyGroups 已生成的分流策略组
+ * @param {boolean} allowISPUDP 是否允许受信 ISP 承载 UDP
+ * @param {Function} renameNode 查询订阅节点最终名称的函数
+ * @param {Object|null} injectedISP 本次注入的落地节点
+ * @param {Array} providerNames 原始代理集合名称
+ * @return {Object} 合并后的规则、规则集合和策略组
+ * @author leihj
+ * @since 2026/12/01 20:25
+ */
+function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP, providerNames) {
+    for (const g of proxyGroups) g[managedGroupKey] = true;
+    const generated = new Set(proxyGroups.map(g => g.name));
+    const nodeNames = new Set(config.proxies.map(p => p.name));
+    const source = config["proxy-groups"] || [];
+    const byName = new Map(source.map(g => [g.name, g]));
+    const occupied = new Set([...generated, ...nodeNames, ...byName.keys()]);
+    const aliases = new Map();
+    const visited = new Set();
+    // 订阅节点引用的同名旧组必须保留其成员，否则可能改走生成的组，甚至引用自身。
+    const pending = config.proxies.filter(p => p !== injectedISP).map(p => p["dialer-proxy"]);
+    for (const name of providerNames) {
+        const p = config["proxy-providers"][name];
+        pending.push(p.proxy, p["dialer-proxy"], p.override?.["dialer-proxy"]);
+        if (Array.isArray(p.payload)) {
+            for (const node of p.payload) pending.push(node?.["dialer-proxy"]);
+        }
+    }
+    for (const p of Object.values(config["rule-providers"] || {})) pending.push(p.proxy);
+    while (pending.length) {
+        const name = pending.pop();
+        const g = byName.get(name);
+        if (!g || visited.has(name)) continue;
+        visited.add(name);
+        // 重复覆写时，复用当前生成的策略组；仅给真实的订阅旧组建立别名。
+        if (g[managedGroupKey] && generated.has(name)) continue;
+        if (generated.has(name)) {
+            const label = "订阅 · " + name;
+            let alias = label;
+            for (let n = 2; occupied.has(alias); n++) alias = label + " " + n;
+            aliases.set(name, alias);
+            occupied.add(alias);
+        }
+        pending.push(...(g.proxies || []));
+    }
+    const rename = name => aliases.get(name) || renameNode(name);
+    for (const p of config.proxies) {
+        if (p !== injectedISP && aliases.has(p["dialer-proxy"])) p["dialer-proxy"] = aliases.get(p["dialer-proxy"]);
+    }
+    if (config["proxy-providers"] && aliases.size) {
+        for (const [name, provider] of Object.entries(config["proxy-providers"])) {
+            config["proxy-providers"][name] = remapProvider(provider, rename);
+        }
+    }
+    const customGroups = source.filter(g => g.name !== manualAIGroup && (!g[managedGroupKey] || visited.has(g.name))
+        && (!generated.has(g.name) || aliases.has(g.name)));
+    const customNames = new Set(customGroups.map(g => aliases.get(g.name) || g.name));
+    for (const group of customGroups) {
+        const copy = {...group, name: aliases.get(group.name) || group.name};
+        if (Array.isArray(group.proxies)) copy.proxies = group.proxies.map(rename);
+        if (group["default-selected"]) copy["default-selected"] = rename(group["default-selected"]);
+        if (group["empty-fallback"]) copy["empty-fallback"] = rename(group["empty-fallback"]);
+        if ((copy["include-all"] || copy["include-all-providers"]) &&
+            Object.keys(config["proxy-providers"] || {}).length > providerNames.length) {
+            if (copy["include-all"]) copy["include-all-proxies"] = true;
+            delete copy["include-all"];
+            delete copy["include-all-providers"];
+            copy.use = [...providerNames];
+        }
+        proxyGroups.push(copy);
+    }
+
+    const incomingProviders = Object.entries(config["rule-providers"] || {}).map(([name, provider]) =>
+        [name, provider.proxy ? {...provider, proxy: rename(provider.proxy)} : provider]);
+    const providers = {...Object.fromEntries(incomingProviders), ...ruleProviders};
+    // 钱包规则先于导入的指定域名 / IP / 扩展规则集，防止接口被旧直连规则抢走。
+    const guard = [...initialRules, ...buildAIRules(allowISPUDP), ...safetyAndSSHRules, ...buildWalletRules()];
+    const owned = new Set([...guard, ...serviceRules, ...generalRules, ...buildAIRules(!allowISPUDP),
+        "DOMAIN-KEYWORD,stun,REJECT", "DST-PORT,3478,REJECT", "DST-PORT,5349,REJECT"]);
+    const specific = [];
+    const fallback = [];
+    for (const entry of config.rules || []) {
+        if (typeof entry !== "string" || owned.has(entry)) continue;
+        const parts = entry.split(",").map(s => s.trim());
+        const kind = parts[0].toUpperCase();
+        if (kind === "MATCH" || kind === "FINAL" || parts.length < 3) continue;
+        let pos = parts.length - 1;
+        while (pos > 1 && /^(?:no-resolve|src)$/i.test(parts[pos])) pos--;
+        const target = rename(parts[pos]);
+        const extraSet = kind === "RULE-SET" && Object.prototype.hasOwnProperty.call(providers, parts[1])
+            && !Object.prototype.hasOwnProperty.call(ruleProviders, parts[1]);
+        const domainRule = ["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-WILDCARD"].includes(kind);
+        const ipRule = (kind === "IP-CIDR" || kind === "IP-CIDR6") && !parts[1].endsWith("/0");
+        const customTarget = customNames.has(target) || nodeNames.has(target);
+        if (!customTarget && !extraSet && !((domainRule || ipRule) && ["DIRECT", "REJECT", "REJECT-DROP"].includes(target))) continue;
+        parts[pos] = target;
+        const normalized = parts.join(",");
+        if (domainRule || ipRule || extraSet) specific.push(normalized);
+        else fallback.push(normalized);
+    }
+    const rules = [...guard, ...specific, ...serviceRules, ...generalRules.slice(0, -1), ...fallback, "MATCH,选择节点"];
+    return {rules: [...new Set(rules)], "rule-providers": providers, "proxy-groups": proxyGroups};
+}
+
+const geoxURL = {
+    "geoip": "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat",
+    "geosite": "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat",
+    "mmdb": "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country.mmdb",
+    "asn": "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/GeoLite2-ASN.mmdb"
+};
+
+// ===================== 工具函数 =====================
+const frontProviderPrefix = "ISP 前置订阅 · ";
+const frontProviderSourceKey = "x-isp-front-source";
+
+function remapProvider(source, rename) {
+    const copy = {...source};
+    if (copy.proxy) copy.proxy = rename(copy.proxy);
+    if (copy["dialer-proxy"]) copy["dialer-proxy"] = rename(copy["dialer-proxy"]);
+    if (copy.override?.["dialer-proxy"]) {
+        copy.override = {...copy.override, "dialer-proxy": rename(copy.override["dialer-proxy"])};
+    }
+    if (Array.isArray(copy.payload)) copy.payload = copy.payload.map(p =>
+        p?.["dialer-proxy"] ? {...p, "dialer-proxy": rename(p["dialer-proxy"])} : p);
+    return copy;
+}
+
+function isFrontProvider(name, provider) {
+    return name.startsWith(frontProviderPrefix) && typeof provider?.[frontProviderSourceKey] === "string";
+}
+
+function frontProviderCandidates(config, originalProviderNames, excludedNames = []) {
+    const providers = {...config["proxy-providers"]};
+    const originalNames = originalProviderNames.filter(name => providers[name] && !isFrontProvider(name, providers[name]));
+    for (const [name, provider] of Object.entries(providers)) {
+        if (isFrontProvider(name, provider)) delete providers[name];
+    }
+    const occupied = new Set([...Object.keys(providers), ...excludedNames]);
+    const usedIds = new Set();
+    const paths = new Set(Object.values(providers)
+        .filter(provider => typeof provider.path === "string")
+        .map(provider => provider.path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase()));
+    const result = [];
+    for (const sourceName of originalNames) {
+        const source = providers[sourceName];
+        if (!["http", "file", "inline"].includes(source.type)) continue;
+        const baseName = frontProviderPrefix + sourceName;
+        let name = baseName;
+        for (let i = 2; occupied.has(name); i++) name = baseName + " " + i;
+        occupied.add(name);
+
+        // 用稳定短标识区分副本节点及 HTTP 缓存，不把订阅地址或凭据写入名称。
+        let hash = 2166136261;
+        for (let i = 0; i < sourceName.length; i++) hash = Math.imul(hash ^ sourceName.charCodeAt(i), 16777619);
+        const baseId = (hash >>> 0).toString(16);
+        let id = baseId;
+        const sourcePath = (source.path || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+        const nestedHTTP = source.type === "http" && sourcePath.includes("/");
+        const cachePrefix = nestedHTTP ? "isp-front-copy-" : "isp-front-source-";
+        const pathOccupied = id => {
+            const path = cachePrefix + id + ".yaml";
+            return source.type === "http" && path !== sourcePath && paths.has(path);
+        };
+        for (let i = 2; usedIds.has(id) || pathOccupied(id); i++) {
+            id = baseId + "-" + i;
+        }
+        usedIds.add(id);
+
+        const override = source.override || {};
+        const expressions = override["override-expr"] || [];
+        // 根目录缓存由原 HTTP provider 下载，file 副本监听首次创建及更新。
+        // 显式多级路径的父目录可能尚未创建：此时 Windows 的 file 监听不会重试。
+        const sharedPath = source.path || "./isp-front-source-" + id + ".yaml";
+        if (source.type === "http" && !source.path) providers[sourceName] = {...source, path: sharedPath};
+        const mirror = {...source};
+        if (source.type === "http") {
+            if (nestedHTTP) {
+                mirror.path = "./isp-front-copy-" + id + ".yaml";
+            } else {
+                mirror.type = "file";
+                mirror.path = sharedPath;
+            }
+        }
+        providers[name] = {
+            ...mirror,
+            [frontProviderSourceKey]: sourceName,
+            override: {
+                ...override,
+                "override-expr": [
+                    ...expressions,
+                    '(select((."dialer-proxy" // "") != "" and (."dialer-proxy" // "") != "DIRECT") | .type) = "reject"',
+                    'del(."dialer-proxy")',
+                    '.name += " [前置-' + id + ']"'
+                ]
+            }
+        };
+        result.push(name);
+    }
+    config["proxy-providers"] = providers;
+    return result;
+}
+
+const reservedNodeNames = new Set([
+    "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL", "DNS",
+    "前置代理", "落地节点", "延迟自动", "选择节点", "手动选择", "故障转移",
+    "负载均衡(散列)", "负载均衡(轮询)", "高倍率节点", "低倍率节点", manualAIGroup,
+    "静态资源", "ChatGPT", "Claude", "AI服务", "盈透服务", "嘉信服务", "开发服务",
+    "社交通讯", "媒体服务", "SSH(22端口)", "谷歌服务", "苹果服务", "微软服务", "直连", "广告拦截",
+    ...walletServices.map(service => service.name),
+    ...Object.keys(countriesMeta).map(name => name + "节点"), "其他节点"
+]);
+const builtinNames = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL", "DNS"]);
+const nonTransportTypes = ["direct", "reject", "rejectdrop", "reject-drop", "pass", "passrule", "pass-rule", "compatible", "dns"];
+const nonTransportSet = new Set(nonTransportTypes);
+const ordinaryExclusions = [nonProxyKeywordSource, leadingTrafficInfoSource, "(?:^|[^A-Za-z])FRP(?:$|[^A-Za-z])"];
+function addFlagToName(name) {
+    if (!name || existingFlagRegex.test(name)) return name;
+    const match = flagCompiledRegex.find(item => item.regex.test(name));
+    return match ? match.flag + " " + name : name;
+}
+function regionCondition(country, index) {
+    // 地区标志优先于转发线路中出现的地名；无标志的混合名称按元数据顺序只归入一组。
+    const meta = countriesMeta[country];
+    const earlier = countryOrder.slice(0, index).map(key => normalizeCountryPattern(countriesMeta[key].pattern));
+    const anyFlag = Object.values(countriesMeta).map(m => m.flag).join("|");
+    const noEarlier = earlier.length ? "(?!.*(?:" + earlier.join("|") + "))" : "";
+    const earlierFlags = countryOrder.slice(0, index).map(key => countriesMeta[key].flag);
+    const noEarlierFlag = earlierFlags.length ? "(?!.*(?:" + earlierFlags.join("|") + "))" : "";
+    return "^(?:" + noEarlierFlag + ".*" + meta.flag + "|(?!.*(?:" + anyFlag + "))" + noEarlier + ".*(?:" +
+        normalizeCountryPattern(meta.pattern) + "))";
+}
+function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordinaryProviders, frontProviderNames, frontExcluded) {
+    const nodes = config.proxies || [];
+    const pick = (name, icon, proxies) => ({name, icon, type:"select", proxies});
+    const excludedNames = [...frontExcluded].map(name => name.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, "\\$&"));
+    const sharedExclusions = [...ordinaryExclusions];
+    if (excludedNames.length) sharedExclusions.push("^(?:" + excludedNames.join("|") + ")(?: \\[前置-[a-f0-9-]+\\])?$");
+    const normalExclusions = landingOn ? [...sharedExclusions, landingKeywordSource] : sharedExclusions;
+    const test = {url:"https://cp.cloudflare.com/generate_204", interval:600, lazy:true};
+    const auto = {type:"url-test", ...test, tolerance:50};
+    function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false) {
+        const include = required ? new RegExp(required, "iu") : null;
+        const excludeSource = excluded.map(s => "(?:" + s + ")").join("|");
+        const exclude = excludeSource ? new RegExp(excludeSource, "iu") : null;
+        const proxies = nodes.filter(p => (manual || !nonTransportSet.has(String(p.type).toLowerCase())) &&
+            (!isFront || ((!p["dialer-proxy"] || p["dialer-proxy"] === "DIRECT") && !frontExcluded.has(p.name))) &&
+            (!include || include.test(p.name)) && (!exclude || !exclude.test(p.name))).map(p => p.name);
+        const result = {"empty-fallback":"REJECT"};
+        if (proxies.length) result.proxies = proxies;
+        if (providers.length) {
+            result.use = providers;
+            if (required) result.filter = "(?i)" + required;
+            if (excludeSource) result["exclude-filter"] = "(?i)" + excludeSource;
+            if (!manual) result["exclude-type"] = nonTransportTypes.join("|");
+        }
+        if (!proxies.length && !providers.length) result.proxies = ["REJECT"];
+        return result;
+    }
+    const filtered = [];
+    const active = members => Boolean(members.use || members.proxies[0] !== "REJECT");
+    function addOptional(name, icon, options, members) {
+        if (active(members)) filtered.push({name, icon, ...options, ...members});
+    }
+    const highMembers = candidates(highCostMatchSource, normalExclusions);
+    const lowMembers = candidates(lowCostMatchSource, normalExclusions);
+    addOptional("高倍率节点", K+"Rocket.png", auto, highMembers);
+    const regions = [];
+    const regionExcluded = [...normalExclusions, lowCostMatchSource];
+    for (const [index, country] of countryOrder.entries()) {
+        const members = candidates(regionCondition(country, index), regionExcluded);
+        if (active(members)) {
+            const name = country + "节点";
+            filtered.push({name, icon:countriesMeta[country].icon, ...auto, type:loadBalance ? "load-balance" : "url-test", ...members});
+            regions.push(name);
+        }
+    }
+    const other = candidates("", [...regionExcluded, countryMatchSource]);
+    if (active(other)) {
+        regions.push("其他节点");
+        filtered.push({name:"其他节点", icon:unclassifiedCountryIcon, ...auto, type:loadBalance ? "load-balance" : "url-test", ...other});
+    }
+    addOptional("低倍率节点", K+"Lab.png", auto, lowMembers);
+    const normal = candidates("", normalExclusions);
+    const highGroups = active(highMembers) ? ["高倍率节点"] : [];
+    const lowGroups = active(lowMembers) ? ["低倍率节点"] : [];
+    const defaultSelector = ["延迟自动", "故障转移", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
+    const defaultProxies = ["选择节点", "延迟自动", ...highGroups, ...regions, ...lowGroups, "手动选择"];
+    // AI 可独立切换地区；ISP 仅作为优先候选，不再限制其他出口。
+    const aiChoices = [...new Set([...aiNodeProxies, ...regions, "手动选择", "REJECT"])];
+    const manual = candidates("", [], providerNames, false, true);
+    manual.proxies = ["负载均衡(散列)", "负载均衡(轮询)", ...(manual.proxies || []).filter(n=>n!=="REJECT")];
+    const frontExclusions = [...sharedExclusions, landingKeywordSource];
+    const allGroups = [
+        {name:"延迟自动", icon:K+"Auto.png", ...auto, interval:300, lazy:false, ...normal},
+        pick("选择节点", K+"Ingress.png", defaultSelector),
+        {name:"手动选择", icon:K+"Available.png", type:"select", ...manual},
+        ...(landingOn ? [
+            {name:FRONT_GROUP, icon:K+"Area.png", type:"select", ...candidates("", frontExclusions, frontProviderNames, true)},
+            {name:"落地节点", icon:K+"Airport.png", type:"select", ...candidates(landingKeywordSource, ordinaryExclusions)}
+        ] : []),
+        {name:"故障转移", icon:K+"Bypass.png", type:"fallback", ...test, lazy:false, ...normal},
+        {name:"负载均衡(散列)", icon:KT+"Round_Robin_1.png", type:"load-balance", strategy:"consistent-hashing", ...test, ...normal},
+        {name:"负载均衡(轮询)", icon:KT+"Round_Robin.png", type:"load-balance", strategy:"round-robin", ...test, ...normal},
+        ...filtered
+    ];
+    const sel = pick;
+    allGroups.push(
+        ...walletServices.map(service => sel(service.name, K + "Global.png", [...aiChoices])),
+        sel("静态资源", K + "Cloudflare.png", defaultProxies),
+        sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices]),
+        sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices]),
+        sel("AI服务", K + "AI.png", [...aiChoices]),
+        sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
+        sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
+        sel("开发服务", K + "Proxy.png", defaultProxies),
+        sel("社交通讯", K + "Telegram.png", defaultProxies),
+        sel("媒体服务", K + "ForeignMedia.png", defaultProxies),
+        sel("SSH(22端口)", K + "Server.png", ["直连", ...defaultProxies]),
+        sel("谷歌服务", V.replace("flags/", "google.svg"), defaultProxies),
+        sel("苹果服务", K + "Apple.png", ["直连", ...defaultProxies]),
+        sel("微软服务", K + "Microsoft.png", ["直连", ...defaultProxies]),
+        sel("直连", K + "Direct.png", ["DIRECT", "选择节点"]),
+        sel("广告拦截", K + "AdBlack.png", ["REJECT", "直连"])
+    );
+    return allGroups;
+}
+
+// ===================== 入口 =====================
+/**
+ * 生成规则模式分流配置，并保留独立覆写需要的扩展设置。
+ *
+ * @param {Object} config Mihomo 输入配置
+ * @return {Object} 包含订阅节点和分流规则的 Mihomo 配置
+ * @author leihj
+ * @since 2026/12/01 20:25
+ */
+function main(config) {
+    const server = String(ispProxy.server ?? "").trim();
+    const port = Number(ispProxy.port);
+    const ispRequested = Boolean(server || ispProxy.username || ispProxy.password);
+    const validISP = server && ispProxy.type === "socks5" && Number.isInteger(port) && port > 0 && port <= 65535
+        && Boolean(ispProxy.username) === Boolean(ispProxy.password);
+    const label = String(ispProxy.name || "").trim() || "ISP 落地";
+    const landingName = ispRegex.test(label) && !reservedNodeNames.has(label) ? label : label + " (落地)";
+    const sourceGroups = config["proxy-groups"] || [];
+    const sourceGroupNames = new Set(sourceGroups.map(g=>g.name));
+    const baseISPName = addFlagToName(landingName + (ISP_CHAIN ? " (链式)" : ""));
+    let ispName = validISP ? baseISPName : null;
+    for (let n = 2; ispName && sourceGroupNames.has(ispName); n++) ispName = baseISPName + " " + n;
+    const injectedISP = ispName ? {...ispProxy, server, port, name:ispName,
+        ...(ISP_CHAIN ? {"dialer-proxy":FRONT_GROUP} : {})} : null;
+    const proxies = config.proxies || [];
+    const originalNames = new Set(proxies.map(p=>p.name));
+    const usedNames = new Set([...reservedNodeNames, ...sourceGroupNames]);
+    if (ispName) usedNames.add(ispName);
+    const renamedNodes = new Map();
+    const nextSuffix = new Map();
+    const deduplicatedProxies = [];
+    for (const proxy of proxies) {
+        if (injectedISP && proxy.name === ispName &&
+            Object.keys(proxy).length === Object.keys(injectedISP).length &&
+            Object.keys(injectedISP).every(key => proxy[key] === injectedISP[key])) continue;
+        const base = proxy.name;
+        let name = base;
+        if (usedNames.has(name)) {
+            let suffix = nextSuffix.get(base) || 2;
+            do { name = base + " " + suffix++; } while (usedNames.has(name) || originalNames.has(name));
+            nextSuffix.set(base, suffix);
+        }
+        if (!renamedNodes.has(base)) renamedNodes.set(base, name);
+        usedNames.add(name);
+        deduplicatedProxies.push({...proxy, name});
+    }
+    // 引用已存在的组与内置出站时保留其语义；只更新确实重命名的订阅节点。
+    function remapSubscriptionProxyName(name) {
+        return (sourceGroupNames.has(name) || builtinNames.has(name)) ? name : (renamedNodes.get(name) || name);
+    }
+    for (const proxy of deduplicatedProxies) {
+        if (proxy["dialer-proxy"]) proxy["dialer-proxy"] = remapSubscriptionProxyName(proxy["dialer-proxy"]);
+    }
+    if (injectedISP) deduplicatedProxies.push(injectedISP);
+    const originalProviders = Object.fromEntries(Object.entries(config["proxy-providers"] || {})
+        .filter(([name, provider]) => !isFrontProvider(name, provider))
+        .map(([name, provider]) => [name, remapProvider(provider, remapSubscriptionProxyName)]));
+    const providerNames = Object.keys(originalProviders);
+    config = {...config, proxies:deduplicatedProxies};
+    if (config["proxy-providers"]) config["proxy-providers"] = originalProviders;
+    const landingOn = Boolean((landing || ispName) && (providerNames.length || deduplicatedProxies.some(p=>ispRegex.test(p.name))));
+    const aiNodeProxies = ispName ? [ispName] : [];
+    const frontExcluded = new Set();
+    // 已存在的 FRP 专用策略组可能使用不带 FRP 字样的节点名。
+    const frpNames = new Set(sourceGroups.filter(g => /(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(g.name)).map(g=>g.name));
+    for (const g of sourceGroups) if (frpNames.has(g.name))
+        for (const p of g.proxies || []) if (originalNames.has(p)) frontExcluded.add(remapSubscriptionProxyName(p));
+    const frpProviders = new Set(sourceGroups.filter(g => frpNames.has(g.name)).flatMap(g => g.use || []));
+    const ordinaryProviders = providerNames.filter(name => !frpProviders.has(name) && !/(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(name));
+    const frontProviders = landingOn && (ISP_CHAIN || landing) && ordinaryProviders.length
+        ? frontProviderCandidates(config, ordinaryProviders, usedNames) : [];
+    const proxyGroups = buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordinaryProviders, frontProviders, frontExcluded);
+    const manualNames = deduplicatedProxies.map(p=>p.name);
+    proxyGroups.push({
+        name:"GLOBAL", icon:K+"Global.png", type:"select",
+        proxies:[...proxyGroups.map(g=>g.name),...manualNames],
+        ...(providerNames.length ? {use:providerNames} : {})
+    });
+    if (!ispRequested) {
+        proxyGroups.push({name:manualAIGroup, type:"select", hidden:true, proxies:["选择节点"]});
+    }
+
+    const ipv6 = getBoolArg(inArg.ipv6, config.ipv6 ?? config.dns?.ipv6 ?? ipv6Enabled);
+    if (fullConfig) config = {
+        "mixed-port": 7890,
+        "redir-port": 7892,
+        "tproxy-port": 7893,
+        "routing-mark": 7894,
+        "allow-lan": false,
+        "unified-delay": true,
+        "tcp-concurrent": true,
+        "find-process-mode": "strict",
+        "log-level": "info",
+        "geodata-loader": "standard",
+        // 修复：原来是 ":9999" 且开了 allow-lan、无 secret，局域网内任何人都能控制内核
+        "external-controller": "127.0.0.1:9999",
+        "disable-keep-alive": !keepAliveEnabled,
+        ...config
+    };
+
+    Object.assign(config, {
+        "mode": "rule",
+        // 钱包 PROCESS-NAME 规则需要启用进程识别；保留已开启的 always。
+        "find-process-mode": config["find-process-mode"] === "always" ? "always" : "strict",
+        "ipv6": ipv6,
+        "profile": {...config.profile, "store-selected": true},
+        ...mergeRouting(config, proxyGroups, Boolean(ispName) && ispProxy.udp === true,
+            remapSubscriptionProxyName, injectedISP, providerNames),
+        "sniffer": buildSniffer(config.sniffer || {}),
+        "dns": buildDns(config.dns || {}, ipv6),
+        "geodata-mode": true,
+        "geox-url": {...geoxURL, ...config["geox-url"]}
+    });
+
+    // Mihomo 的 auto-route 默认开启。DNS 劫持与 strict-route 独立，保留原严格路由设置。
+    if (config.tun?.enable && (config.tun["auto-route"] ?? true)) {
+        config.tun = {
+            ...config.tun,
+            "dns-hijack": [...new Set([
+                ...(config.tun["dns-hijack"] || []),
+                "any:53",
+                "tcp://any:53"
+            ])]
+        };
+    }
+
+    return config;
+}
