@@ -193,6 +193,21 @@ const inline = payload => ({type: "inline", behavior: "domain", payload});
 // 钱包 / 银行 / 交易所独立分组。仅列已确认的品牌域名，包含其子域名。
 // 共享的登录、风控、RPC、支付服务不强行归属单一钱包，避免互相抢流量。
 // iFAST GB 为同一服务；Krak 与 Kraken 的共享接口无法只凭域名区分 App。
+// 官方网站 / 官方应用发布页的品牌图标。已检查图片内容，避免 HTML 或 ICO 解码兼容问题。
+const walletIcons = {
+    "wallet-wise":"https://wise.com/public-resources/assets/icons/wise-personal/android_chrome_192x192.png",
+    "wallet-plasmaone":"https://www.plasma.org/apple-icon.png",
+    "wallet-krak":"https://assets-cms.kraken.com/images/51n36hrp/facade/f31a66ac606c28888ae08d3b66b521bfd66d61d6-180x180.png",
+    "wallet-lava":"https://framerusercontent.com/images/ASmWP6UNfmsyNPPG6iqeoEZhI.png",
+    "wallet-safepal":"https://play-lh.googleusercontent.com/oJySFa2HQ9IQWvUqf9UEjNlrIjpj_K8iKkKZ6VIolwzGa_F-ftSRmXmU6l7HbNLdncfP9omPyflBBFj2ewRaY0A=w240-h480",
+    "wallet-binance":"https://play-lh.googleusercontent.com/AszKJvepgh4ET5vuIbLqJoFD5QU4OhGMqJ6AdpskXjIqh0tr1uyq7VOkbvHXLsPWoMTClCiIKyIBDE1k7efB=w240-h480",
+    "wallet-neverless":"https://neverless.com/apple-touch-icon-152x152.png",
+    "wallet-ifastgb":"https://static.ifastgb.com/favicon.ico",
+    "wallet-okx":"https://www.okx.com/cdn/assets/imgs/253/59830BB78B18A776.png",
+    "wallet-kraken":"https://assets-cms.kraken.com/images/51n36hrp/facade/9474a9e3b5bffed0320adc2f5bdd46d424b8a8ab-360x360.png",
+    "wallet-bitget":"https://web3.bitget.com/apple-touch-icon.png",
+    "wallet-bybit":"https://play-lh.googleusercontent.com/8QvJsNNgtd-m28dkcxJjCz19Xwrp7-wjUtqLd1X5qeFvD_dvFBkrcyBLmWap-bf75ruO6Tmp0Tz6T92TTBSB=w240-h480"
+};
 const walletServices = [
     {name:"Wise", key:"wallet-wise", domains:["wise.com", "transferwise.com", "wiseturkiye.com.tr"], hosts:["public.envoy.tw.ee", "consumer-onboarding-service.envoy.tw.ee", "wise-app.sng.link"], apps:["com.transferwise.android"], source:"https://docs.wise.com/guides/developer"},
     {name:"PlasmaOne", key:"wallet-plasmaone", domains:["plasma.org", "plasma.to"], hosts:["plasmaone.onelink.me"], apps:["to.plasma.one.application"], source:"https://www.plasma.org/"},
@@ -854,6 +869,8 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const defaultProxies = ["选择节点", "延迟自动", ...highGroups, ...regions, ...lowGroups, "手动选择"];
     // AI 可独立切换地区；ISP 仅作为优先候选，不再限制其他出口。
     const aiChoices = [...new Set([...aiNodeProxies, ...regions, "手动选择", "REJECT"])];
+    // 钱包可独立选择真正的直连出站，不依赖可再切换到代理的「直连」策略组。
+    const walletChoices = [...aiChoices.filter(name => name !== "REJECT"), "DIRECT", "REJECT"];
     const manual = candidates("", [], providerNames, false, true);
     manual.proxies = ["负载均衡(散列)", "负载均衡(轮询)", ...(manual.proxies || []).filter(n=>n!=="REJECT")];
     const frontExclusions = [...sharedExclusions, landingKeywordSource];
@@ -872,7 +889,7 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     ];
     const sel = pick;
     allGroups.push(
-        ...walletServices.map(service => sel(service.name, K + "Global.png", [...aiChoices])),
+        ...walletServices.map(service => sel(service.name, walletIcons[service.key], [...walletChoices])),
         sel("静态资源", K + "Cloudflare.png", defaultProxies),
         sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices]),
         sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices]),
