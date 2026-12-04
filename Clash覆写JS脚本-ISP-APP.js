@@ -19,6 +19,12 @@
  * - keepalive:   启用 tcp-keep-alive（默认 true）
  * - fakeip:      DNS 使用 FakeIP（默认 true；false 则用 redir-host）
  * - blockstun:   拦截含 stun 的域名及 3478/5349 端口（默认 true；需要使用 TURN 通话时可关闭）
+ *
+ * 提速版（2026-12-04，仅改性能、不改规则/分组/去重/ISP 注入语义）：
+ * 3586 节点时原版 buildProxyGroups 对每个策略组各跑一遍全部节点，
+ * 每次都用带否定前瞻的地区正则、倍率正则反复测试，FlClash JS 引擎超时中断。
+ * 本版一次循环同时完成地区归属、倍率判定、信息节点排除、落地判定、传输类型判定，
+ * 各组只查预计算结果；倍率/关键字正则只编译一次；输出与原版一致。
  */
 
 // ===================== ISP 节点配置（只改这里） =====================
@@ -93,6 +99,21 @@ const highCostMatchSource = costPattern(highMultiplierValueSource, highCostKeywo
 const nonProxyKeywordSource = "DIRECTLY|DIRECT|过期|到期|官网|测速|订阅|重置|网址|失效|Expire|Expired|Invalid";
 const leadingTrafficInfoSource = "(?:^|[\\s|])(?:剩余|套餐|流量|Traffic|Remaining)";
 
+// 提速：倍率 / 关键字正则只编译一次。
+// 原版 candidates 每次调用都 new RegExp；低/高倍率判定在 44 个地区组 + 高低倍率组里
+// 对每个节点重复执行，倍率正则还含否定前瞻。以下与原 costPattern 语义逐项等价：
+// 低倍率 = 命中低倍率数值，或（无任何倍率数值 且 命中低倍率关键字）；高倍率同理。
+const lowNumericRegex = new RegExp(buildMultiplierSource(lowMultiplierValueSource), "iu");
+const highNumericRegex = new RegExp(buildMultiplierSource(highMultiplierValueSource), "iu");
+const anyNumericRegex = new RegExp(buildMultiplierSource(multiplierNumberSource), "iu");
+const lowKeywordRegex = new RegExp(lowCostKeywordSource, "iu");
+const highKeywordRegex = new RegExp(highCostKeywordSource, "iu");
+// 倍率数值正则都含 x / × / 倍其中之一，名字里一个都没有就直接跳过数值判定。
+const multiplierCharRegex = /[x×倍]/;
+const nonProxyKeywordRegex = new RegExp(nonProxyKeywordSource, "iu");
+const leadingTrafficInfoRegex = new RegExp(leadingTrafficInfoSource, "iu");
+const frpKeywordRegex = /(?:^|[^A-Za-z])FRP(?:$|[^A-Za-z])/iu;
+
 // ===================== 地区元数据 =====================
 const K = "https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/";
 const KT = "https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/";
@@ -165,6 +186,10 @@ const flagCompiledRegex = Object.entries(countriesMeta).map(([country, meta]) =>
     regex: new RegExp(normalizeCountryPattern(meta.pattern), 'i')
 }));
 const existingFlagRegex = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
+
+// 提速：地区旗标 → 元数据序号；全部旗标合一正则，单次扫描找旗。
+const flagToIndex = new Map(Object.values(countriesMeta).map((m, i) => [m.flag, i]));
+const allFlagsRegex = new RegExp(Object.values(countriesMeta).map(m => m.flag).join("|"), "gu");
 
 // ===================== 规则集 =====================
 const GEO = "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo";
@@ -800,6 +825,76 @@ function addFlagToName(name) {
     const match = flagCompiledRegex.find(item => item.regex.test(name));
     return match ? match.flag + " " + name : name;
 }
+/**
+ * 单遍分类（提速版核心）：
+ * 原版 buildProxyGroups 对每个策略组各跑一遍全部节点：44 个地区组每次都用
+ * regionCondition 的否定前瞻正则逐字回溯，高/低倍率组又各跑一遍倍率前瞻，
+ * 3586 节点约 35 万次重型正则测试，FlClash 的 JS 引擎直接超时中断。
+ * 这里一次循环算出每个节点后续全部 candidates 调用所需的判定，各组只查结果：
+ * - 地区：与 regionCondition 等价——有旗时取元数据顺序最早的旗所属地区
+ *   （旗优先于地名，且不看更早的旗）；无旗时取顺序第一个匹配的地区正则；
+ *   两者都没有则为 -1（对应 countryMatchSource 不匹配，即“其他节点”口径）。
+ * - 倍率：数值优先于关键字（与 costPattern 一致）：标了倍率数值只看数值
+ *   （<1 低倍率、>1 高倍率、=1 两者皆非），没标数值才看关键字；0.5x 与 2x
+ *   并存时低/高各按数值独立判定。
+ * - exOrdinary：ordinaryExclusions 三项（信息关键字、流量前缀、FRP）任一命中。
+ * - exFrontName：名字命中前置排除（FRP 组节点名，可带一个“ [前置-xxx]”后缀）。
+ * - isLanding：命中落地关键字（家宽/落地/Starlink 等）。
+ */
+const frontSuffixRegex = / \[前置-[a-f0-9-]+\]$/;
+function classifyNodeMeta(proxy, frontExcluded) {
+    const name = proxy.name || "";
+    // 地区：先看旗（取元数据顺序最早的旗），无旗再按顺序匹配地区正则
+    let region = -1;
+    if (existingFlagRegex.test(name)) {
+        const hits = name.match(allFlagsRegex);
+        if (hits) {
+            let best = Infinity;
+            for (const flag of hits) {
+                const idx = flagToIndex.get(flag);
+                if (idx !== undefined && idx < best) best = idx;
+            }
+            if (best !== Infinity) region = best;
+        }
+    }
+    if (region === -1) {
+        for (let j = 0; j < flagCompiledRegex.length; j++) {
+            if (flagCompiledRegex[j].regex.test(name)) { region = j; break; }
+        }
+    }
+    // 倍率：数值优先于关键字（与 costPattern 逐项等价）
+    let isLow = false;
+    let isHigh = false;
+    if (multiplierCharRegex.test(name)) {
+        const lowNum = lowNumericRegex.test(name);
+        const highNum = highNumericRegex.test(name);
+        // 数值倍率存在时关键字不再参与判定；低/高数值各独立判定
+        const hasAnyNum = lowNum || highNum || anyNumericRegex.test(name);
+        isLow = lowNum || (!hasAnyNum && lowKeywordRegex.test(name));
+        isHigh = highNum || (!hasAnyNum && highKeywordRegex.test(name));
+    } else {
+        isLow = lowKeywordRegex.test(name);
+        isHigh = highKeywordRegex.test(name);
+    }
+    // 前置排除：名字本身在 FRP 组里，或去掉一个“ [前置-xxx]”后缀后在 FRP 组里
+    // （无 FRP 组时直接跳过，避免每个节点多一次 exec）
+    let exFrontName = frontExcluded.has(name);
+    if (!exFrontName && frontExcluded.size) {
+        const suffix = frontSuffixRegex.exec(name);
+        if (suffix) exFrontName = frontExcluded.has(name.slice(0, suffix.index));
+    }
+    return {
+        region,
+        isLow,
+        isHigh,
+        isLanding: ispRegex.test(name),
+        exOrdinary: nonProxyKeywordRegex.test(name) || leadingTrafficInfoRegex.test(name) || frpKeywordRegex.test(name),
+        exFrontName,
+        transport: !nonTransportSet.has(String(proxy.type).toLowerCase()),
+        frontOk: (!proxy["dialer-proxy"] || proxy["dialer-proxy"] === "DIRECT") && !frontExcluded.has(name)
+    };
+}
+
 function regionCondition(country, index) {
     // 地区标志优先于转发线路中出现的地名；无标志的混合名称按元数据顺序只归入一组。
     const meta = countriesMeta[country];
@@ -818,15 +913,32 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const sharedExclusions = [...ordinaryExclusions];
     if (excludedNames.length) sharedExclusions.push("^(?:" + excludedNames.join("|") + ")(?: \\[前置-[a-f0-9-]+\\])?$");
     const normalExclusions = landingOn ? [...sharedExclusions, landingKeywordSource] : sharedExclusions;
+    // 提速：一次循环算出每个节点后续全部 candidates 调用所需的判定（见 classifyNodeMeta），
+    // 各组只查预计算结果，不再对每个节点反复跑地区/倍率前瞻正则。
+    // 排除谓词与传给内核的 filter / exclude-filter 字符串口径一致。
+    const nodeMeta = nodes.map(p => classifyNodeMeta(p, frontExcluded));
+    const exOrdinary = m => m.exOrdinary;
+    const exShared = m => m.exOrdinary || m.exFrontName;
+    const exNormal = m => exShared(m) || (landingOn && m.isLanding);
+    const exRegion = m => exNormal(m) || m.isLow;
+    const exOther = m => exRegion(m) || m.region !== -1;
+    const exFront = m => exShared(m) || m.isLanding;
     const test = {url:"https://cp.cloudflare.com/generate_204", interval:600, lazy:true};
     const auto = {type:"url-test", ...test, tolerance:50};
-    function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false) {
-        const include = required ? new RegExp(required, "iu") : null;
+    function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false, includeTest = null, excludeTest = null) {
+        // 提速：JS 侧过滤用预计算的 includeTest / excludeTest，不再对每个节点跑正则；
+        // 传给内核的 filter / exclude-filter 仍用原字符串，内核侧语义不变。
+        const include = includeTest ? null : (required ? new RegExp(required, "iu") : null);
         const excludeSource = excluded.map(s => "(?:" + s + ")").join("|");
-        const exclude = excludeSource ? new RegExp(excludeSource, "iu") : null;
-        const proxies = nodes.filter(p => (manual || !nonTransportSet.has(String(p.type).toLowerCase())) &&
-            (!isFront || ((!p["dialer-proxy"] || p["dialer-proxy"] === "DIRECT") && !frontExcluded.has(p.name))) &&
-            (!include || include.test(p.name)) && (!exclude || !exclude.test(p.name))).map(p => p.name);
+        const exclude = excludeTest ? null : (excludeSource ? new RegExp(excludeSource, "iu") : null);
+        const proxies = nodes.filter((p, i) => {
+            const m = nodeMeta[i];
+            if (!manual && !m.transport) return false;
+            if (isFront && !m.frontOk) return false;
+            if (includeTest ? !includeTest(m) : (include && !include.test(p.name))) return false;
+            if (excludeTest ? excludeTest(m) : (exclude && exclude.test(p.name))) return false;
+            return true;
+        }).map(p => p.name);
         const result = {"empty-fallback":"REJECT"};
         if (proxies.length) result.proxies = proxies;
         if (providers.length) {
@@ -843,26 +955,26 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     function addOptional(name, icon, options, members) {
         if (active(members)) filtered.push({name, icon, ...options, ...members});
     }
-    const highMembers = candidates(highCostMatchSource, normalExclusions);
-    const lowMembers = candidates(lowCostMatchSource, normalExclusions);
+    const highMembers = candidates(highCostMatchSource, normalExclusions, undefined, false, false, m => m.isHigh, exNormal);
+    const lowMembers = candidates(lowCostMatchSource, normalExclusions, undefined, false, false, m => m.isLow, exNormal);
     addOptional("高倍率节点", K+"Rocket.png", auto, highMembers);
     const regions = [];
     const regionExcluded = [...normalExclusions, lowCostMatchSource];
     for (const [index, country] of countryOrder.entries()) {
-        const members = candidates(regionCondition(country, index), regionExcluded);
+        const members = candidates(regionCondition(country, index), regionExcluded, undefined, false, false, m => m.region === index, exRegion);
         if (active(members)) {
             const name = country + "节点";
             filtered.push({name, icon:countriesMeta[country].icon, ...auto, type:loadBalance ? "load-balance" : "url-test", ...members});
             regions.push(name);
         }
     }
-    const other = candidates("", [...regionExcluded, countryMatchSource]);
+    const other = candidates("", [...regionExcluded, countryMatchSource], undefined, false, false, null, exOther);
     if (active(other)) {
         regions.push("其他节点");
         filtered.push({name:"其他节点", icon:unclassifiedCountryIcon, ...auto, type:loadBalance ? "load-balance" : "url-test", ...other});
     }
     addOptional("低倍率节点", K+"Lab.png", auto, lowMembers);
-    const normal = candidates("", normalExclusions);
+    const normal = candidates("", normalExclusions, undefined, false, false, null, exNormal);
     const highGroups = active(highMembers) ? ["高倍率节点"] : [];
     const lowGroups = active(lowMembers) ? ["低倍率节点"] : [];
     const defaultSelector = ["延迟自动", "故障转移", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
@@ -871,7 +983,7 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const aiChoices = [...new Set([...aiNodeProxies, ...regions, "手动选择", "REJECT"])];
     // 钱包可独立选择真正的直连出站，不依赖可再切换到代理的「直连」策略组。
     const walletChoices = [...aiChoices.filter(name => name !== "REJECT"), "DIRECT", "REJECT"];
-    const manual = candidates("", [], providerNames, false, true);
+    const manual = candidates("", [], providerNames, false, true, null, null);
     manual.proxies = ["负载均衡(散列)", "负载均衡(轮询)", ...(manual.proxies || []).filter(n=>n!=="REJECT")];
     const frontExclusions = [...sharedExclusions, landingKeywordSource];
     const allGroups = [
@@ -879,8 +991,8 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
         pick("选择节点", K+"Ingress.png", defaultSelector),
         {name:"手动选择", icon:K+"Available.png", type:"select", ...manual},
         ...(landingOn ? [
-            {name:FRONT_GROUP, icon:K+"Area.png", type:"select", ...candidates("", frontExclusions, frontProviderNames, true)},
-            {name:"落地节点", icon:K+"Airport.png", type:"select", ...candidates(landingKeywordSource, ordinaryExclusions)}
+            {name:FRONT_GROUP, icon:K+"Area.png", type:"select", ...candidates("", frontExclusions, frontProviderNames, true, false, null, exFront)},
+            {name:"落地节点", icon:K+"Airport.png", type:"select", ...candidates(landingKeywordSource, ordinaryExclusions, undefined, false, false, m => m.isLanding, exOrdinary)}
         ] : []),
         {name:"故障转移", icon:K+"Bypass.png", type:"fallback", ...test, lazy:false, ...normal},
         {name:"负载均衡(散列)", icon:KT+"Round_Robin_1.png", type:"load-balance", strategy:"consistent-hashing", ...test, ...normal},
