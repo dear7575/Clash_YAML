@@ -231,7 +231,8 @@ const walletIcons = {
     "wallet-okx":"https://www.okx.com/cdn/assets/imgs/253/59830BB78B18A776.png",
     "wallet-kraken":"https://assets-cms.kraken.com/images/51n36hrp/facade/9474a9e3b5bffed0320adc2f5bdd46d424b8a8ab-360x360.png",
     "wallet-bitget":"https://web3.bitget.com/apple-touch-icon.png",
-    "wallet-bybit":"https://play-lh.googleusercontent.com/8QvJsNNgtd-m28dkcxJjCz19Xwrp7-wjUtqLd1X5qeFvD_dvFBkrcyBLmWap-bf75ruO6Tmp0Tz6T92TTBSB=w240-h480"
+    "wallet-bybit":"https://play-lh.googleusercontent.com/8QvJsNNgtd-m28dkcxJjCz19Xwrp7-wjUtqLd1X5qeFvD_dvFBkrcyBLmWap-bf75ruO6Tmp0Tz6T92TTBSB=w240-h480",
+    "wallet-payfun":"https://play-lh.googleusercontent.com/pU7ldijk6k3S2wcNWsiASeYGrejykMGg0uKsNQh2WX46hWJeVfdnZRhYimAii3wvb5Jd5RxVYJLDaO2pJWp36w=w240-h480",
 };
 const walletServices = [
     {name:"Wise", key:"wallet-wise", domains:["wise.com", "transferwise.com", "wiseturkiye.com.tr"], hosts:["public.envoy.tw.ee", "consumer-onboarding-service.envoy.tw.ee", "wise-app.sng.link"], apps:["com.transferwise.android"], source:"https://docs.wise.com/guides/developer"},
@@ -245,7 +246,8 @@ const walletServices = [
     {name:"欧易", key:"wallet-okx", domains:["okx.com", "okex.org"], hosts:["static.coinall.ltd", "static.jingyunyilian.com", "static.okx.ac", "static.okx.cab", "static.okx.pro", "static.okx.reise", "www.okx.ai"], apps:["com.okinc.okex.gp", "com.okx.wallet"], source:"https://www.okx.com/docs-v5/en/"},
     {name:"Kraken", key:"wallet-kraken", domains:["kraken.com"], hosts:["services.payward.com", "k.k.xyz", "w.k.xyz"], apps:["com.kraken.invest.app", "com.kraken.trade", "com.kraken.superwallet"], source:"https://docs.kraken.com/"},
     {name:"Bitget Wallet", key:"wallet-bitget", domains:["web3.bitget.com", "portal-web3.bitget.com", "web3.bitget.cloud", "web3.bitget.site", "web3.bgw.live", "web3.bgw.world", "web3.bknode.vip", "bitkeep.com", "bitkeep.vip", "bitkeep.io", "bitkeep.fun", "bgwapi.io", "bkcode.vip"], hosts:["web-ssr.bitkeep.zone", "newshare.bwb.global", "cdn.jjdsn.site", "static-web.jjdsn.vip", "bitgetwallet.onelink.me"], apps:["com.bitkeep.wallet"], source:"https://web3.bitget.com/en/docs/authentication"},
-    {name:"Bybit", key:"wallet-bybit", domains:["bybit.com", "bytick.com", "bybit.tr", "bybit.kz", "bybitgeorgia.ge", "bybit.ae", "bybit.eu", "bybit.id", "bycsi.com"], hosts:["api.manepa.jp", "api-testnet.manepa.jp", "api.spark-fintech.com", "api-testnet.spark-fintech.com", "bybit.zendesk.com"], apps:["com.bybit.app"], source:"https://bybit-exchange.github.io/docs/v5/guide"}
+    {name:"Bybit", key:"wallet-bybit", domains:["bybit.com", "bytick.com", "bybit.tr", "bybit.kz", "bybitgeorgia.ge", "bybit.ae", "bybit.eu", "bybit.id", "bycsi.com"], hosts:["api.manepa.jp", "api-testnet.manepa.jp", "api.spark-fintech.com", "api-testnet.spark-fintech.com", "bybit.zendesk.com"], apps:["com.bybit.app"], source:"https://bybit-exchange.github.io/docs/v5/guide"},
+    {name:"PayFun", key:"wallet-payfun", domains:["payfun.com"], apps:["payfun.keysecure.android"], source:"https://www.payfun.com/"}
 ];
 
 // Android 本机代理可按包名识别 App；共享 RPC / 登录 / 新域名仍跟随发起连接的 App。
