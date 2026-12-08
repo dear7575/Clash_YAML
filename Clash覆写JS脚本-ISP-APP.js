@@ -6,7 +6,8 @@
  * 只需要填下面 ispProxy 的 server / port / username / password。
  * ChatGPT、Claude、AI服务均可独立手动选择出口：
  *   1. 已配置 ISP 时默认选择 ISP，也可切换到地区组或「手动选择」。
- *   2. 未配置 ISP 时也可直接使用地区组或「手动选择」，保留 REJECT 选项。
+ *   2. 未配置有效 ISP 时默认 REJECT；需要使用地区组或「手动选择」时须主动切换。
+ *      客户端可能恢复此前保存的选择；已有配置请把三个 AI 分组手动切到 REJECT 一次。
  *   3. 保留原 AI UDP/QUIC 规则：ISP 未启用 UDP 时，AI 仅放行 TCP。
  * ISP_CHAIN=true 时，由「前置代理」连接 ISP，最终出口仍由配置的 ISP 提供。
  * 注意：不要把填了账号密码的脚本上传到公开仓库。
@@ -19,12 +20,6 @@
  * - keepalive:   启用 tcp-keep-alive（默认 true）
  * - fakeip:      DNS 使用 FakeIP（默认 true；false 则用 redir-host）
  * - blockstun:   拦截含 stun 的域名及 3478/5349 端口（默认 true；需要使用 TURN 通话时可关闭）
- *
- * 提速版（2026-12-04，仅改性能、不改规则/分组/去重/ISP 注入语义）：
- * 3586 节点时原版 buildProxyGroups 对每个策略组各跑一遍全部节点，
- * 每次都用带否定前瞻的地区正则、倍率正则反复测试，FlClash JS 引擎超时中断。
- * 本版一次循环同时完成地区归属、倍率判定、信息节点排除、落地判定、传输类型判定，
- * 各组只查预计算结果；倍率/关键字正则只编译一次；输出与原版一致。
  */
 
 // ===================== ISP 节点配置（只改这里） =====================
@@ -99,21 +94,6 @@ const highCostMatchSource = costPattern(highMultiplierValueSource, highCostKeywo
 const nonProxyKeywordSource = "DIRECTLY|DIRECT|过期|到期|官网|测速|订阅|重置|网址|失效|Expire|Expired|Invalid";
 const leadingTrafficInfoSource = "(?:^|[\\s|])(?:剩余|套餐|流量|Traffic|Remaining)";
 
-// 提速：倍率 / 关键字正则只编译一次。
-// 原版 candidates 每次调用都 new RegExp；低/高倍率判定在 44 个地区组 + 高低倍率组里
-// 对每个节点重复执行，倍率正则还含否定前瞻。以下与原 costPattern 语义逐项等价：
-// 低倍率 = 命中低倍率数值，或（无任何倍率数值 且 命中低倍率关键字）；高倍率同理。
-const lowNumericRegex = new RegExp(buildMultiplierSource(lowMultiplierValueSource), "iu");
-const highNumericRegex = new RegExp(buildMultiplierSource(highMultiplierValueSource), "iu");
-const anyNumericRegex = new RegExp(buildMultiplierSource(multiplierNumberSource), "iu");
-const lowKeywordRegex = new RegExp(lowCostKeywordSource, "iu");
-const highKeywordRegex = new RegExp(highCostKeywordSource, "iu");
-// 倍率数值正则都含 x / × / 倍其中之一，名字里一个都没有就直接跳过数值判定。
-const multiplierCharRegex = /[x×倍]/;
-const nonProxyKeywordRegex = new RegExp(nonProxyKeywordSource, "iu");
-const leadingTrafficInfoRegex = new RegExp(leadingTrafficInfoSource, "iu");
-const frpKeywordRegex = /(?:^|[^A-Za-z])FRP(?:$|[^A-Za-z])/iu;
-
 // ===================== 地区元数据 =====================
 const K = "https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/";
 const KT = "https://testingcf.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/";
@@ -187,10 +167,6 @@ const flagCompiledRegex = Object.entries(countriesMeta).map(([country, meta]) =>
 }));
 const existingFlagRegex = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
 
-// 提速：地区旗标 → 元数据序号；全部旗标合一正则，单次扫描找旗。
-const flagToIndex = new Map(Object.values(countriesMeta).map((m, i) => [m.flag, i]));
-const allFlagsRegex = new RegExp(Object.values(countriesMeta).map(m => m.flag).join("|"), "gu");
-
 // ===================== 规则集 =====================
 const GEO = "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo";
 const LOYAL = "https://fastly.jsdelivr.net/gh/Loyalsoldier/clash-rules@release";
@@ -215,61 +191,7 @@ const b7 = (key, dir) => ({
 });
 const inline = payload => ({type: "inline", behavior: "domain", payload});
 
-// 钱包 / 银行 / 交易所独立分组。仅列已确认的品牌域名，包含其子域名。
-// 共享的登录、风控、RPC、支付服务不强行归属单一钱包，避免互相抢流量。
-// iFAST GB 为同一服务；Krak 与 Kraken 的共享接口无法只凭域名区分 App。
-// 官方网站 / 官方应用发布页的品牌图标。已检查图片内容，避免 HTML 或 ICO 解码兼容问题。
-const walletIcons = {
-    "wallet-wise":"https://wise.com/public-resources/assets/icons/wise-personal/android_chrome_192x192.png",
-    "wallet-plasmaone":"https://www.plasma.org/apple-icon.png",
-    "wallet-krak":"https://assets-cms.kraken.com/images/51n36hrp/facade/f31a66ac606c28888ae08d3b66b521bfd66d61d6-180x180.png",
-    "wallet-lava":"https://framerusercontent.com/images/ASmWP6UNfmsyNPPG6iqeoEZhI.png",
-    "wallet-safepal":"https://play-lh.googleusercontent.com/oJySFa2HQ9IQWvUqf9UEjNlrIjpj_K8iKkKZ6VIolwzGa_F-ftSRmXmU6l7HbNLdncfP9omPyflBBFj2ewRaY0A=w240-h480",
-    "wallet-binance":"https://play-lh.googleusercontent.com/AszKJvepgh4ET5vuIbLqJoFD5QU4OhGMqJ6AdpskXjIqh0tr1uyq7VOkbvHXLsPWoMTClCiIKyIBDE1k7efB=w240-h480",
-    "wallet-neverless":"https://neverless.com/apple-touch-icon-152x152.png",
-    "wallet-ifastgb":"https://static.ifastgb.com/favicon.ico",
-    "wallet-okx":"https://www.okx.com/cdn/assets/imgs/253/59830BB78B18A776.png",
-    "wallet-kraken":"https://assets-cms.kraken.com/images/51n36hrp/facade/9474a9e3b5bffed0320adc2f5bdd46d424b8a8ab-360x360.png",
-    "wallet-bitget":"https://web3.bitget.com/apple-touch-icon.png",
-    "wallet-bybit":"https://play-lh.googleusercontent.com/8QvJsNNgtd-m28dkcxJjCz19Xwrp7-wjUtqLd1X5qeFvD_dvFBkrcyBLmWap-bf75ruO6Tmp0Tz6T92TTBSB=w240-h480",
-    "wallet-payfun":"https://play-lh.googleusercontent.com/pU7ldijk6k3S2wcNWsiASeYGrejykMGg0uKsNQh2WX46hWJeVfdnZRhYimAii3wvb5Jd5RxVYJLDaO2pJWp36w=w240-h480",
-};
-const walletServices = [
-    {name:"Wise", key:"wallet-wise", domains:["wise.com", "transferwise.com", "wiseturkiye.com.tr"], hosts:["public.envoy.tw.ee", "consumer-onboarding-service.envoy.tw.ee", "wise-app.sng.link"], apps:["com.transferwise.android"], source:"https://docs.wise.com/guides/developer"},
-    {name:"PlasmaOne", key:"wallet-plasmaone", domains:["plasma.org", "plasma.to"], hosts:["plasmaone.onelink.me"], apps:["to.plasma.one.application"], source:"https://www.plasma.org/"},
-    {name:"Krak", key:"wallet-krak", domains:["krak.app"], apps:["com.kraken.pay.app"], source:"https://www.krak.app/"},
-    {name:"Lava", key:"wallet-lava", domains:["lava.xyz", "lava.mobi"], apps:["com.lavamobile"], source:"https://app.lava.xyz/"},
-    {name:"SafePal", key:"wallet-safepal", domains:["safepal.com", "safepal.io"], hosts:["safepalsupport.zendesk.com"], apps:["io.safepal.wallet"], source:"https://www.safepal.com/en/download"},
-    {name:"币安", key:"wallet-binance", domains:["binance.com", "bnbstatic.com", "binance.vision"], apps:["com.binance.dev"], source:"https://developers.binance.com/en/docs/products/spot/rest-api"},
-    {name:"Neverless", key:"wallet-neverless", domains:["neverless.com"], apps:["money.boku.android"], source:"https://neverless.com/"},
-    {name:"iFAST GB", key:"wallet-ifastgb", domains:["ifastgb.com"], apps:["com.ifast.gb", "com.ifast.dtb"], source:"https://api-collection.ifastgb.com/"},
-    {name:"欧易", key:"wallet-okx", domains:["okx.com", "okex.org"], hosts:["static.coinall.ltd", "static.jingyunyilian.com", "static.okx.ac", "static.okx.cab", "static.okx.pro", "static.okx.reise", "www.okx.ai"], apps:["com.okinc.okex.gp", "com.okx.wallet"], source:"https://www.okx.com/docs-v5/en/"},
-    {name:"Kraken", key:"wallet-kraken", domains:["kraken.com"], hosts:["services.payward.com", "k.k.xyz", "w.k.xyz"], apps:["com.kraken.invest.app", "com.kraken.trade", "com.kraken.superwallet"], source:"https://docs.kraken.com/"},
-    {name:"Bitget Wallet", key:"wallet-bitget", domains:["web3.bitget.com", "portal-web3.bitget.com", "web3.bitget.cloud", "web3.bitget.site", "web3.bgw.live", "web3.bgw.world", "web3.bknode.vip", "bitkeep.com", "bitkeep.vip", "bitkeep.io", "bitkeep.fun", "bgwapi.io", "bkcode.vip"], hosts:["web-ssr.bitkeep.zone", "newshare.bwb.global", "cdn.jjdsn.site", "static-web.jjdsn.vip", "bitgetwallet.onelink.me"], apps:["com.bitkeep.wallet"], source:"https://web3.bitget.com/en/docs/authentication"},
-    {name:"Bybit", key:"wallet-bybit", domains:["bybit.com", "bytick.com", "bybit.tr", "bybit.kz", "bybitgeorgia.ge", "bybit.ae", "bybit.eu", "bybit.id", "bycsi.com"], hosts:["api.manepa.jp", "api-testnet.manepa.jp", "api.spark-fintech.com", "api-testnet.spark-fintech.com", "bybit.zendesk.com"], apps:["com.bybit.app"], source:"https://bybit-exchange.github.io/docs/v5/guide"},
-    {name:"PayFun", key:"wallet-payfun", domains:["payfun.com"], apps:["payfun.keysecure.android"], source:"https://www.payfun.com/"}
-];
-
-// Android 本机代理可按包名识别 App；共享 RPC / 登录 / 新域名仍跟随发起连接的 App。
-// 浏览器和无法识别包名的连接，再按下方域名规则分组。
-// 不支持 UDP 的已选出口会被 Mihomo 跳过，因此紧跟 REJECT，避免落到后续直连规则。
-function buildWalletRules() {
-    const rules = [];
-    for (const service of walletServices) {
-        for (const app of service.apps || []) {
-            rules.push("PROCESS-NAME," + app + "," + service.name, "PROCESS-NAME," + app + ",REJECT");
-        }
-    }
-    for (const service of walletServices) {
-        rules.push("RULE-SET," + service.key + "," + service.name, "RULE-SET," + service.key + ",REJECT");
-    }
-    return rules;
-}
-
 const ruleProviders = {
-    ...Object.fromEntries(walletServices.map(service => [
-        service.key, inline([...service.domains.map(domain => "+." + domain), ...(service.hosts || [])])
-    ])),
     "overseas-ai-extra": inline([
         "+.lovable.dev", "+.bolt.new", "+.v0.app", "+.v0.dev", "+.replit.com", "+.augmentcode.com",
         "+.ampcode.com", "+.kilo.ai", "+.kilocode.ai", "+.aider.chat",
@@ -682,8 +604,7 @@ function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP,
     const incomingProviders = Object.entries(config["rule-providers"] || {}).map(([name, provider]) =>
         [name, provider.proxy ? {...provider, proxy: rename(provider.proxy)} : provider]);
     const providers = {...Object.fromEntries(incomingProviders), ...ruleProviders};
-    // 钱包规则先于导入的指定域名 / IP / 扩展规则集，防止接口被旧直连规则抢走。
-    const guard = [...initialRules, ...buildAIRules(allowISPUDP), ...safetyAndSSHRules, ...buildWalletRules()];
+    const guard = [...initialRules, ...buildAIRules(allowISPUDP), ...safetyAndSSHRules];
     const owned = new Set([...guard, ...serviceRules, ...generalRules, ...buildAIRules(!allowISPUDP),
         "DOMAIN-KEYWORD,stun,REJECT", "DST-PORT,3478,REJECT", "DST-PORT,5349,REJECT"]);
     const specific = [];
@@ -815,7 +736,6 @@ const reservedNodeNames = new Set([
     "负载均衡(散列)", "负载均衡(轮询)", "高倍率节点", "低倍率节点", manualAIGroup,
     "静态资源", "ChatGPT", "Claude", "AI服务", "盈透服务", "嘉信服务", "开发服务",
     "社交通讯", "媒体服务", "SSH(22端口)", "谷歌服务", "苹果服务", "微软服务", "直连", "广告拦截",
-    ...walletServices.map(service => service.name),
     ...Object.keys(countriesMeta).map(name => name + "节点"), "其他节点"
 ]);
 const builtinNames = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL", "DNS"]);
@@ -827,76 +747,6 @@ function addFlagToName(name) {
     const match = flagCompiledRegex.find(item => item.regex.test(name));
     return match ? match.flag + " " + name : name;
 }
-/**
- * 单遍分类（提速版核心）：
- * 原版 buildProxyGroups 对每个策略组各跑一遍全部节点：44 个地区组每次都用
- * regionCondition 的否定前瞻正则逐字回溯，高/低倍率组又各跑一遍倍率前瞻，
- * 3586 节点约 35 万次重型正则测试，FlClash 的 JS 引擎直接超时中断。
- * 这里一次循环算出每个节点后续全部 candidates 调用所需的判定，各组只查结果：
- * - 地区：与 regionCondition 等价——有旗时取元数据顺序最早的旗所属地区
- *   （旗优先于地名，且不看更早的旗）；无旗时取顺序第一个匹配的地区正则；
- *   两者都没有则为 -1（对应 countryMatchSource 不匹配，即“其他节点”口径）。
- * - 倍率：数值优先于关键字（与 costPattern 一致）：标了倍率数值只看数值
- *   （<1 低倍率、>1 高倍率、=1 两者皆非），没标数值才看关键字；0.5x 与 2x
- *   并存时低/高各按数值独立判定。
- * - exOrdinary：ordinaryExclusions 三项（信息关键字、流量前缀、FRP）任一命中。
- * - exFrontName：名字命中前置排除（FRP 组节点名，可带一个“ [前置-xxx]”后缀）。
- * - isLanding：命中落地关键字（家宽/落地/Starlink 等）。
- */
-const frontSuffixRegex = / \[前置-[a-f0-9-]+\]$/;
-function classifyNodeMeta(proxy, frontExcluded) {
-    const name = proxy.name || "";
-    // 地区：先看旗（取元数据顺序最早的旗），无旗再按顺序匹配地区正则
-    let region = -1;
-    if (existingFlagRegex.test(name)) {
-        const hits = name.match(allFlagsRegex);
-        if (hits) {
-            let best = Infinity;
-            for (const flag of hits) {
-                const idx = flagToIndex.get(flag);
-                if (idx !== undefined && idx < best) best = idx;
-            }
-            if (best !== Infinity) region = best;
-        }
-    }
-    if (region === -1) {
-        for (let j = 0; j < flagCompiledRegex.length; j++) {
-            if (flagCompiledRegex[j].regex.test(name)) { region = j; break; }
-        }
-    }
-    // 倍率：数值优先于关键字（与 costPattern 逐项等价）
-    let isLow = false;
-    let isHigh = false;
-    if (multiplierCharRegex.test(name)) {
-        const lowNum = lowNumericRegex.test(name);
-        const highNum = highNumericRegex.test(name);
-        // 数值倍率存在时关键字不再参与判定；低/高数值各独立判定
-        const hasAnyNum = lowNum || highNum || anyNumericRegex.test(name);
-        isLow = lowNum || (!hasAnyNum && lowKeywordRegex.test(name));
-        isHigh = highNum || (!hasAnyNum && highKeywordRegex.test(name));
-    } else {
-        isLow = lowKeywordRegex.test(name);
-        isHigh = highKeywordRegex.test(name);
-    }
-    // 前置排除：名字本身在 FRP 组里，或去掉一个“ [前置-xxx]”后缀后在 FRP 组里
-    // （无 FRP 组时直接跳过，避免每个节点多一次 exec）
-    let exFrontName = frontExcluded.has(name);
-    if (!exFrontName && frontExcluded.size) {
-        const suffix = frontSuffixRegex.exec(name);
-        if (suffix) exFrontName = frontExcluded.has(name.slice(0, suffix.index));
-    }
-    return {
-        region,
-        isLow,
-        isHigh,
-        isLanding: ispRegex.test(name),
-        exOrdinary: nonProxyKeywordRegex.test(name) || leadingTrafficInfoRegex.test(name) || frpKeywordRegex.test(name),
-        exFrontName,
-        transport: !nonTransportSet.has(String(proxy.type).toLowerCase()),
-        frontOk: (!proxy["dialer-proxy"] || proxy["dialer-proxy"] === "DIRECT") && !frontExcluded.has(name)
-    };
-}
-
 function regionCondition(country, index) {
     // 地区标志优先于转发线路中出现的地名；无标志的混合名称按元数据顺序只归入一组。
     const meta = countriesMeta[country];
@@ -915,32 +765,15 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const sharedExclusions = [...ordinaryExclusions];
     if (excludedNames.length) sharedExclusions.push("^(?:" + excludedNames.join("|") + ")(?: \\[前置-[a-f0-9-]+\\])?$");
     const normalExclusions = landingOn ? [...sharedExclusions, landingKeywordSource] : sharedExclusions;
-    // 提速：一次循环算出每个节点后续全部 candidates 调用所需的判定（见 classifyNodeMeta），
-    // 各组只查预计算结果，不再对每个节点反复跑地区/倍率前瞻正则。
-    // 排除谓词与传给内核的 filter / exclude-filter 字符串口径一致。
-    const nodeMeta = nodes.map(p => classifyNodeMeta(p, frontExcluded));
-    const exOrdinary = m => m.exOrdinary;
-    const exShared = m => m.exOrdinary || m.exFrontName;
-    const exNormal = m => exShared(m) || (landingOn && m.isLanding);
-    const exRegion = m => exNormal(m) || m.isLow;
-    const exOther = m => exRegion(m) || m.region !== -1;
-    const exFront = m => exShared(m) || m.isLanding;
     const test = {url:"https://cp.cloudflare.com/generate_204", interval:600, lazy:true};
     const auto = {type:"url-test", ...test, tolerance:50};
-    function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false, includeTest = null, excludeTest = null) {
-        // 提速：JS 侧过滤用预计算的 includeTest / excludeTest，不再对每个节点跑正则；
-        // 传给内核的 filter / exclude-filter 仍用原字符串，内核侧语义不变。
-        const include = includeTest ? null : (required ? new RegExp(required, "iu") : null);
+    function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false) {
+        const include = required ? new RegExp(required, "iu") : null;
         const excludeSource = excluded.map(s => "(?:" + s + ")").join("|");
-        const exclude = excludeTest ? null : (excludeSource ? new RegExp(excludeSource, "iu") : null);
-        const proxies = nodes.filter((p, i) => {
-            const m = nodeMeta[i];
-            if (!manual && !m.transport) return false;
-            if (isFront && !m.frontOk) return false;
-            if (includeTest ? !includeTest(m) : (include && !include.test(p.name))) return false;
-            if (excludeTest ? excludeTest(m) : (exclude && exclude.test(p.name))) return false;
-            return true;
-        }).map(p => p.name);
+        const exclude = excludeSource ? new RegExp(excludeSource, "iu") : null;
+        const proxies = nodes.filter(p => (manual || !nonTransportSet.has(String(p.type).toLowerCase())) &&
+            (!isFront || ((!p["dialer-proxy"] || p["dialer-proxy"] === "DIRECT") && !frontExcluded.has(p.name))) &&
+            (!include || include.test(p.name)) && (!exclude || !exclude.test(p.name))).map(p => p.name);
         const result = {"empty-fallback":"REJECT"};
         if (proxies.length) result.proxies = proxies;
         if (providers.length) {
@@ -957,35 +790,33 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     function addOptional(name, icon, options, members) {
         if (active(members)) filtered.push({name, icon, ...options, ...members});
     }
-    const highMembers = candidates(highCostMatchSource, normalExclusions, undefined, false, false, m => m.isHigh, exNormal);
-    const lowMembers = candidates(lowCostMatchSource, normalExclusions, undefined, false, false, m => m.isLow, exNormal);
+    const highMembers = candidates(highCostMatchSource, normalExclusions);
+    const lowMembers = candidates(lowCostMatchSource, normalExclusions);
     addOptional("高倍率节点", K+"Rocket.png", auto, highMembers);
     const regions = [];
     const regionExcluded = [...normalExclusions, lowCostMatchSource];
     for (const [index, country] of countryOrder.entries()) {
-        const members = candidates(regionCondition(country, index), regionExcluded, undefined, false, false, m => m.region === index, exRegion);
+        const members = candidates(regionCondition(country, index), regionExcluded);
         if (active(members)) {
             const name = country + "节点";
             filtered.push({name, icon:countriesMeta[country].icon, ...auto, type:loadBalance ? "load-balance" : "url-test", ...members});
             regions.push(name);
         }
     }
-    const other = candidates("", [...regionExcluded, countryMatchSource], undefined, false, false, null, exOther);
+    const other = candidates("", [...regionExcluded, countryMatchSource]);
     if (active(other)) {
         regions.push("其他节点");
         filtered.push({name:"其他节点", icon:unclassifiedCountryIcon, ...auto, type:loadBalance ? "load-balance" : "url-test", ...other});
     }
     addOptional("低倍率节点", K+"Lab.png", auto, lowMembers);
-    const normal = candidates("", normalExclusions, undefined, false, false, null, exNormal);
+    const normal = candidates("", normalExclusions);
     const highGroups = active(highMembers) ? ["高倍率节点"] : [];
     const lowGroups = active(lowMembers) ? ["低倍率节点"] : [];
     const defaultSelector = ["延迟自动", "故障转移", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
     const defaultProxies = ["选择节点", "延迟自动", ...highGroups, ...regions, ...lowGroups, "手动选择"];
     // AI 可独立切换地区；ISP 仅作为优先候选，不再限制其他出口。
     const aiChoices = [...new Set([...aiNodeProxies, ...regions, "手动选择", "REJECT"])];
-    // 钱包可独立选择真正的直连出站，不依赖可再切换到代理的「直连」策略组。
-    const walletChoices = [...aiChoices.filter(name => name !== "REJECT"), "DIRECT", "REJECT"];
-    const manual = candidates("", [], providerNames, false, true, null, null);
+    const manual = candidates("", [], providerNames, false, true);
     manual.proxies = ["负载均衡(散列)", "负载均衡(轮询)", ...(manual.proxies || []).filter(n=>n!=="REJECT")];
     const frontExclusions = [...sharedExclusions, landingKeywordSource];
     const allGroups = [
@@ -993,8 +824,8 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
         pick("选择节点", K+"Ingress.png", defaultSelector),
         {name:"手动选择", icon:K+"Available.png", type:"select", ...manual},
         ...(landingOn ? [
-            {name:FRONT_GROUP, icon:K+"Area.png", type:"select", ...candidates("", frontExclusions, frontProviderNames, true, false, null, exFront)},
-            {name:"落地节点", icon:K+"Airport.png", type:"select", ...candidates(landingKeywordSource, ordinaryExclusions, undefined, false, false, m => m.isLanding, exOrdinary)}
+            {name:FRONT_GROUP, icon:K+"Area.png", type:"select", ...candidates("", frontExclusions, frontProviderNames, true)},
+            {name:"落地节点", icon:K+"Airport.png", type:"select", ...candidates(landingKeywordSource, ordinaryExclusions)}
         ] : []),
         {name:"故障转移", icon:K+"Bypass.png", type:"fallback", ...test, lazy:false, ...normal},
         {name:"负载均衡(散列)", icon:KT+"Round_Robin_1.png", type:"load-balance", strategy:"consistent-hashing", ...test, ...normal},
@@ -1003,7 +834,6 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     ];
     const sel = pick;
     allGroups.push(
-        ...walletServices.map(service => sel(service.name, walletIcons[service.key], [...walletChoices])),
         sel("静态资源", K + "Cloudflare.png", defaultProxies),
         sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices]),
         sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices]),
@@ -1084,7 +914,8 @@ function main(config) {
     config = {...config, proxies:deduplicatedProxies};
     if (config["proxy-providers"]) config["proxy-providers"] = originalProviders;
     const landingOn = Boolean((landing || ispName) && (providerNames.length || deduplicatedProxies.some(p=>ispRegex.test(p.name))));
-    const aiNodeProxies = ispName ? [ispName] : [];
+    // 无有效 ISP 时把 REJECT 放在首位；地区节点仍可由用户主动选择。
+    const aiNodeProxies = ispName ? [ispName] : ["REJECT"];
     const frontExcluded = new Set();
     // 已存在的 FRP 专用策略组可能使用不带 FRP 字样的节点名。
     const frpNames = new Set(sourceGroups.filter(g => /(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(g.name)).map(g=>g.name));
@@ -1125,8 +956,6 @@ function main(config) {
 
     Object.assign(config, {
         "mode": "rule",
-        // 钱包 PROCESS-NAME 规则需要启用进程识别；保留已开启的 always。
-        "find-process-mode": config["find-process-mode"] === "always" ? "always" : "strict",
         "ipv6": ipv6,
         "profile": {...config.profile, "store-selected": true},
         ...mergeRouting(config, proxyGroups, Boolean(ispName) && ispProxy.udp === true,
