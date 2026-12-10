@@ -981,9 +981,9 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const highGroups = active(highMembers) ? ["高倍率节点"] : [];
     const lowGroups = active(lowMembers) ? ["低倍率节点"] : [];
     const defaultSelector = ["延迟自动", "故障转移", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
-    const defaultProxies = ["选择节点", "延迟自动", ...highGroups, ...regions, ...lowGroups, "手动选择"];
+    const defaultProxies = ["选择节点", "延迟自动", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择"];
     // AI 可独立切换地区；ISP 仅作为优先候选，不再限制其他出口。
-    const aiChoices = [...new Set([...aiNodeProxies, ...regions, "手动选择", "REJECT"])];
+    const aiChoices = [...new Set([...aiNodeProxies, ...(landingOn ? ["落地节点"] : []), ...regions, "手动选择", "REJECT"])];
     // 钱包可独立选择真正的直连出站，不依赖可再切换到代理的「直连」策略组。
     const walletChoices = [...aiChoices.filter(name => name !== "REJECT"), "DIRECT", "REJECT"];
     const manual = candidates("", [], providerNames, false, true, null, null);
