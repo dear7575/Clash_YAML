@@ -1,20 +1,9 @@
 /**
- * Clash 覆写 JS 脚本（简化版 - VPS 落地 + ISP 落地）
- *
- * 仿照 dear7575/Clash_YAML 里的 Clash覆盖JS脚本-ISP-APP.js 精简而来，
- * 只保留几个分组，不带地区分组、倍率分组等。
- *
- * ===== 用法 =====
- * 1. VPS 节点不用在这里填：它已经在你的 Sub-Store 订阅里（DediOne 本地订阅，
- *    server 是 XX.XX.XX.XX），脚本会自动按 server 找到它，改名成“美国VPS-落地”。
- * 2. ISP 节点只改下面 ispProxy 的 server / port / username / password。
- * 3. ISP_CHAIN = false：ISP 直连（默认）
- *    ISP_CHAIN = true ：ISP 走 VPS 前置，链路是 本机 -> VPS -> ISP，
- *    最终出口仍是 ISP。想单独用 ISP 就改回 false。
- * 4. 不要把填了账号密码的脚本上传到公开仓库。
- *
- * Sub-Store 传参（可选）：#landing=true&chain=true
- * 不支持传参的客户端直接改下面默认值。
+ * AI 专用覆写。非 AI 流量走「前置节点」手动选定的代理，与链式 ISP 共用前置。
+ * 填写下方 ISP 参数，凭据不要提交到公开仓库。未配置时默认拒绝，可手动选 VPS。
+ * ISP_CHAIN 默认开启：本机 → 前置节点 → ISP。Sub-Store 可传 #chain=false 关闭链式。
+ * 直接选择 VPS 时不经过 ISP。VPS 按名称识别，也可用 VPS_SERVER 指定一个地址。
+ * 已保存的客户端选择可能覆盖默认项。未收录的 AI 域名也走「前置节点」。
  */
 
 // ===================== 配置（只改这里） =====================
@@ -43,163 +32,106 @@ const inArg = typeof $arguments !== 'undefined' ? $arguments : {};
 function parseBool(v, d) {
     if (v === undefined || v === null || v === "") return d;
     if (typeof v === "boolean") return v;
-    return String(v).toLowerCase() === "true" || v === "1";
+    const value = String(v).trim().toLowerCase();
+    if (value === "true" || value === "1") return true;
+    if (value === "false" || value === "0") return false;
+    return d;
 }
 const chainArg = parseBool(inArg.chain, ISP_CHAIN);
 
-// ===================== 主函数 =====================
+// 国内外 AI 规则每天更新。本地补充常用入口和部分编程、图像、音视频平台。
+const aiDomains = [
+    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com",
+    "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
+    "gemini.google.com", "aistudio.google.com", "ai.google.dev", "notebooklm.google.com",
+    "generativelanguage.googleapis.com", "aiplatform.googleapis.com", "labs.google",
+    "copilot.microsoft.com", "githubcopilot.com", "copilot-proxy.githubusercontent.com",
+    "grok.com", "x.ai", "perplexity.ai", "pplx.ai", "poe.com", "mistral.ai", "meta.ai",
+    "openrouter.ai", "huggingface.co", "groq.com", "together.ai", "cohere.com", "replicate.com",
+    "cursor.com", "cursor.sh", "cursorapi.com", "windsurf.com", "codeium.com", "trae.ai",
+    "augmentcode.com", "v0.dev", "v0.app", "bolt.new", "lovable.dev", "kilo.ai", "kilocode.ai",
+    "midjourney.com", "stability.ai", "leonardo.ai", "ideogram.ai", "runwayml.com", "lumalabs.ai",
+    "suno.com", "udio.com", "elevenlabs.io", "heygen.com", "fal.ai", "fal.media", "fal.run",
+    "deepseek.com", "kimi.com", "moonshot.cn", "moonshot.ai", "doubao.com", "qwen.ai", "qianwen.com",
+    "tongyi.aliyun.com", "dashscope.aliyuncs.com", "yuanbao.tencent.com", "yiyan.baidu.com",
+    "z.ai", "zhipuai.cn", "chatglm.cn", "bigmodel.cn", "minimax.io", "minimaxi.com", "klingai.com"
+];
+const vpsPattern = "(?:^|[^A-Za-z])VPS(?=$|[^A-Za-z])|DediOne";
+const ispPattern = "(?:^|[^A-Za-z])ISP(?=$|[^A-Za-z])";
+const vpsRegex = new RegExp(vpsPattern, "i");
+const ispRegex = new RegExp(ispPattern, "i");
+const excludedTypes = ["direct", "reject", "rejectdrop", "reject-drop", "pass", "passrule", "pass-rule", "compatible", "dns"];
 
+/**
+ * 生成 AI 专用配置。无有效 ISP 时默认拒绝，链式缺少前置时不降级。
+ * @param {Object} config Clash 订阅配置，支持顶层节点和代理集合
+ * @returns {Object} 仅含两个选择组及 AI 分流规则的配置
+ * @throws {TypeError} 输入配置类型不正确时抛出
+ */
 function main(config) {
-    const proxies = config.proxies || [];
-
-    // ---- 1. 找 VPS 节点，按 server 认，改名 ----
-    let vpsName = null;
-    for (const p of proxies) {
-        if (p.server === VPS_SERVER) {
-            p.name = VPS_NAME;
-            vpsName = VPS_NAME;
-            break;
-        }
-    }
-    // 订阅里没按 server 找到，就按名字里带 VPS-落地 / 落地 的找
-    if (!vpsName) {
-        for (const p of proxies) {
-            if (/VPS[-_ ]?落地|DediOne/i.test(p.name)) {
-                vpsName = p.name;
-                break;
-            }
-        }
-    }
-
-    // ---- 2. 注入 ISP 节点 ----
     const server = String(ispProxy.server || "").trim();
     const port = Number(ispProxy.port);
-    const validISP = server
-        && ispProxy.type === "socks5"
-        && Number.isInteger(port) && port > 0 && port <= 65535
-        && Boolean(ispProxy.username) === Boolean(ispProxy.password);
-
-    const useChain = validISP && chainArg && vpsName;
-    const ispName = validISP ? ispProxy.name : null;
-
+    const validISP = server && ispProxy.type === "socks5" && Number.isInteger(port)
+        && port > 0 && port <= 65535 && Boolean(ispProxy.username) === Boolean(ispProxy.password);
+    const ispName = ispProxy.name + (chainArg ? " (链式)" : "");
+    const proxies = [], vps = [], other = [];
+    const used = new Set(["AI", "前置节点", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "GLOBAL", "COMPATIBLE", "DNS", ispName]);
+    for (const p of config.proxies || []) {
+        // 原订阅的策略组将被移除，不接入依赖旧链路的节点，避免回环和悬空引用。
+        if (!p?.name || !p.type || excludedTypes.includes(p.type.toLowerCase()) || ispRegex.test(p.name)
+            || p.name === ispName || (p["dialer-proxy"] && p["dialer-proxy"] !== "DIRECT")) continue;
+        const byServer = VPS_SERVER && p.server === VPS_SERVER;
+        const label = byServer ? VPS_NAME : p.name;
+        let name = label;
+        for (let i = 2; used.has(name); i++) name = label + " " + i;
+        used.add(name);
+        proxies.push({...p, name});
+        if (byServer || vpsRegex.test(name)) vps.push(name);
+        else if (!/家宽|家庭宽带|商宽|落地|Starlink|星链/i.test(name)) other.push(name);
+    }
     if (validISP) {
-        const node = {
-            ...ispProxy,
-            server,
-            port,
-            name: ispName,
-            ...(useChain ? { "dialer-proxy": vpsName } : {}),
-        };
-        // 链式时名字上标一下，方便一眼看出来
-        if (useChain) node.name = ispName + " (链式)";
-        proxies.push(node);
+        proxies.push({...ispProxy, server, port, name:ispName,
+            ...(chainArg ? {"dialer-proxy":"前置节点"} : {})});
     }
 
-    const ispFinalName = validISP
-        ? (useChain ? ispName + " (链式)" : ispName)
-        : null;
-
-    // ---- 3. 落地节点列表 ----
-    const landingNodes = [vpsName, ispFinalName].filter(Boolean);
-    const allNames = proxies.map(p => p.name);
-
-    config.proxies = proxies;
-
-    // ---- 4. 分组（就这几个） ----
-    const groups = [];
-
-    // 落地节点：VPS + ISP 都在这里面
-    if (landingNodes.length) {
-        groups.push({
-            name: "落地节点",
-            type: "select",
-            icon: K + "Location.png",
-            proxies: landingNodes,
-        });
+    // 两个组分别筛选集合成员。AI 保留内置 REJECT，前置排除 ISP 和已有代理链。
+    const providers = {};
+    for (const [name, source] of Object.entries(config["proxy-providers"] || {})) {
+        const override = source.override || {};
+        if (override["dialer-proxy"] && override["dialer-proxy"] !== "DIRECT") continue;
+        const guard = '(select((."dialer-proxy" // "") != "" and (."dialer-proxy" // "") != "DIRECT") | .type) = "reject"';
+        const expressions = [...new Set([...(override["override-expr"] || []), guard, 'del(."dialer-proxy")'])];
+        providers[name] = {...source, override:{...override, "override-expr":expressions}};
     }
-
-    // 选择节点：默认出口，落地节点优先
-    groups.push({
-        name: "选择节点",
-        type: "select",
-        icon: K + "Global.png",
-        proxies: [
-            ...(landingNodes.length ? ["落地节点"] : []),
-            "延迟自动",
-            ...allNames,
-        ],
-    });
-
-    // 延迟自动：所有节点里自动选最快的
-    groups.push({
-        name: "延迟自动",
-        type: "url-test",
-        icon: K + "Auto.png",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        tolerance: 50,
-        proxies: allNames,
-    });
-
-    // AI 分组：一个组就够了，ISP 优先，其次落地节点，再手动选
-    const aiChoices = [
-        ...(ispFinalName ? [ispFinalName] : []),
-        ...(landingNodes.length ? ["落地节点"] : []),
-        "选择节点",
-        "REJECT",
+    const use = Object.keys(providers);
+    const front = [...vps, ...other];
+    const groups = [
+        {name:"AI", type:"select", icon:K + "OpenAI.png", "empty-fallback":"REJECT",
+            proxies:validISP ? [ispName, ...vps, "REJECT"] : ["REJECT", ...vps],
+            ...(use.length ? {use, filter:"(?i)^(?!.*(?:" + ispPattern + ")).*(?:" + vpsPattern + ")",
+                "exclude-type":excludedTypes.filter(type => type !== "reject").join("|")} : {})},
+        {name:"前置节点", type:"select", icon:K + "Global.png", "empty-fallback":"REJECT",
+            ...(front.length || !use.length ? {proxies:front.length ? front : ["REJECT"]} : {}),
+            ...(use.length ? {use, "exclude-filter":"(?i)" + ispPattern + "|^(?!.*(?:" + vpsPattern + ")).*(?:家宽|家庭宽带|商宽|落地|Starlink|星链)",
+                "exclude-type":excludedTypes.join("|")} : {})}
     ];
-    groups.push({
-        name: "AI服务",
-        type: "select",
-        icon: K + "OpenAI.png",
-        proxies: [...new Set(aiChoices)],
-    });
 
-    // 谷歌服务：落地节点优先
-    groups.push({
-        name: "谷歌服务",
-        type: "select",
-        icon: K + "Google.png",
-        proxies: [
-            ...(landingNodes.length ? ["落地节点"] : []),
-            "选择节点",
-            "延迟自动",
-        ],
-    });
-
-    config["proxy-groups"] = groups;
-
-    // ---- 5. 规则（只留常用的） ----
-    const rules = [
-        "DOMAIN-SUFFIX,openai.com,AI服务",
-        "DOMAIN-SUFFIX,chatgpt.com,AI服务",
-        "DOMAIN-SUFFIX,oaistatic.com,AI服务",
-        "DOMAIN-SUFFIX,oaiusercontent.com,AI服务",
-        "DOMAIN-SUFFIX,anthropic.com,AI服务",
-        "DOMAIN-SUFFIX,claude.ai,AI服务",
-        "DOMAIN-SUFFIX,claude.com,AI服务",
-        "DOMAIN-SUFFIX,google.com,谷歌服务",
-        "DOMAIN-SUFFIX,googleapis.com,谷歌服务",
-        "DOMAIN-SUFFIX,gstatic.com,谷歌服务",
-        "DOMAIN-SUFFIX,youtube.com,谷歌服务",
-        "DOMAIN-SUFFIX,gmail.com,谷歌服务",
-        "DOMAIN-SUFFIX,github.com,选择节点",
-        "GEOIP,CN,DIRECT",
-        "MATCH,选择节点",
-    ];
-    config.rules = rules;
-
-    // ---- 6. DNS / 其他 ----
-    config.mode = "rule";
-    config.ipv6 = false;
-    config.dns = {
-        enable: true,
-        ipv6: false,
-        "enhanced-mode": "fake-ip",
-        "fake-ip-range": "198.18.0.1/16",
-        nameserver: ["https://https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query"],
-        "proxy-server-nameserver": ["https://https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query"],
-    };
-
-    return config;
+    const ruleProviders = {"ai-local":{type:"inline", behavior:"domain", payload:aiDomains.map(domain => "+." + domain)}};
+    for (const key of ["category-ai-!cn", "category-ai-cn"]) {
+        ruleProviders[key] = {type:"http", behavior:"domain", format:"mrs", interval:86400,
+            url:"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/" + key + ".mrs",
+            path:"./ruleset/" + key + ".mrs"};
+    }
+    // 出口不支持 UDP 时内核会继续匹配，分别阻止 AI 改走普通出口和普通流量回退直连。
+    const rules = [];
+    for (const key of Object.keys(ruleProviders)) rules.push("RULE-SET," + key + ",AI", "RULE-SET," + key + ",REJECT");
+    rules.push("MATCH,前置节点", "MATCH,REJECT");
+    const dnsServers = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"];
+    const result = {...config, mode:"rule", ipv6:false, proxies, "proxy-providers":providers,
+        "proxy-groups":groups, "rule-providers":ruleProviders, rules,
+        dns:{enable:true, ipv6:false, "enhanced-mode":"fake-ip", "fake-ip-range":"198.18.0.1/16",
+            // 普通域名通过前置代理解析，代理服务器自身的域名单独解析以避免循环依赖。
+            nameserver:dnsServers.map(url => url + "#前置节点"), "proxy-server-nameserver":dnsServers}};
+    delete result["sub-rules"];
+    return result;
 }
