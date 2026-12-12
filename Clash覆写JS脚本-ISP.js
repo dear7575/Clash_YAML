@@ -5,16 +5,15 @@
  * ===== 使用 IPRoyal ISP 代理 =====
  * 只需要填下面 ispProxy 的 server / port / username / password。
  * ChatGPT、Claude、AI服务均可独立手动选择出口：
- *   1. 已配置 ISP 时默认选择 ISP，也可切换到地区组或「手动选择」。
- *   2. 未配置 ISP 时也可直接使用地区组或「手动选择」，保留 REJECT 选项。
+ *   1. 三个 AI 组优先使用已配置的 ISP，谷歌服务可手动选 ISP。其余业务组及前置代理可直接选 VPS。
+ *   2. 未配置有效 ISP 时默认 REJECT，可主动切换到固定节点或「手动选择」。
  *   3. 保留原 AI UDP/QUIC 规则：ISP 未启用 UDP 时，AI 仅放行 TCP。
  * ISP_CHAIN=true 时，由「前置代理」连接 ISP，最终出口仍由配置的 ISP 提供。
  * 注意：不要把填了账号密码的脚本上传到公开仓库。
  *
  * 传入参数（Sub-Store 用 #loadbalance=true&landing=true 传；Clash Party 等不支持传参，直接改下面的默认值）：
  * - loadbalance: 地区组用负载均衡（默认 false）
- * - landing:     默认自动识别订阅中的落地/VPS/DediOne 节点；true 强制启用，false 关闭（注入 ISP 时仍开启）
- *                可识别顶层节点和内联 payload；仅有远程代理集合时请显式设置 landing=true。
+ * - landing:     默认识别 VPS、DediOne、ISP 等名称，动态集合按名称筛选。false 关闭出口展开和前置组（注入 ISP 时仍开启）
  * - ipv6:        同时设置内核和 DNS IPv6；未传时沿用输入值，均未设置时为 false
  * - full:        输出完整基础配置，用于纯内核启动（默认 false）
  * - keepalive:   启用 tcp-keep-alive（默认 true）
@@ -64,7 +63,14 @@ const loadBalance = getBoolArg(inArg.loadbalance, false),
 
 // ===================== 关键字 / 过滤规则 =====================
 // ISP / 家宽 / 落地类节点关键字
-const landingKeywordSource = "家宽|家庭|家庭宽带|商宽|商业宽带|星链|Starlink|落地|(?:^|[^A-Za-z])VPS(?=$|[^A-Za-z])|DediOne";
+// VPS 即使标为“落地”也能当前置。明确标为 ISP 的节点始终只作出口。
+const vpsSource = "(?:^|[^A-Za-z])VPS(?=$|[^A-Za-z])|DediOne";
+const ispOnlySource = "(?:^|[^A-Za-z])ISP(?=$|[^A-Za-z])";
+const landingLabels = "家宽|家庭|家庭宽带|商宽|商业宽带|星链|Starlink|落地";
+const landingKeywordSource = [landingLabels, vpsSource, ispOnlySource].join("|");
+const frontBlockedSource = "^(?!.*(?:" + vpsSource + ")).*(?:" + landingLabels + ")";
+const ispOnlyRegex = new RegExp(ispOnlySource, "i");
+const vpsRegex = new RegExp(vpsSource, "i");
 const ispRegex = new RegExp(landingKeywordSource, "i");
 
 // 低倍率 / 高倍率
@@ -330,6 +336,17 @@ const initialRules = [
 
 function buildAIRules(allowISPUDP) {
     const targets = [
+        // 常用核心域名使用本地规则兜底，避免远程规则未覆盖时落入普通分流。
+        ["DOMAIN-SUFFIX,chatgpt.com", "ChatGPT"],
+        ["DOMAIN-SUFFIX,openai.com", "ChatGPT"],
+        ["DOMAIN-SUFFIX,oaistatic.com", "ChatGPT"],
+        ["DOMAIN-SUFFIX,oaiusercontent.com", "ChatGPT"],
+        ["DOMAIN-SUFFIX,claude.ai", "Claude"],
+        ["DOMAIN-SUFFIX,claude.com", "Claude"],
+        ["DOMAIN-SUFFIX,anthropic.com", "Claude"],
+        ["DOMAIN-SUFFIX,gemini.google.com", "AI服务"],
+        ["DOMAIN-SUFFIX,aistudio.google.com", "AI服务"],
+        ["DOMAIN,generativelanguage.googleapis.com", "AI服务"],
         ["RULE-SET,openai-mrs", "ChatGPT"],
         ["RULE-SET,anthropic-mrs", "Claude"],
         ["DOMAIN-KEYWORD,nexus-websocket-", "Claude"],
@@ -361,8 +378,8 @@ const safetyAndSSHRules = [
     "DOMAIN-SUFFIX,zlink.ugsdk.cn,广告拦截",
     "DOMAIN-REGEX,^ads[0-9]+-normal\\.zijieapi\\.com$,广告拦截",
 
-    // AI 和拦截规则优先；其余 TCP/22 统一交给 SSH 分组，包括已知业务域名。
-    "AND,((NETWORK,TCP),(DST-PORT,22)),SSH(22端口)"
+    // 谷歌服务不走默认直连的 SSH 组。
+    "AND,((NETWORK,TCP),(DST-PORT,22),(NOT,((RULE-SET,google-mrs)))),SSH(22端口)"
 ];
 
 const serviceRules = [
@@ -416,6 +433,7 @@ const serviceRules = [
 
     // -------- 系统、云盘与生态 --------
     "RULE-SET,google-mrs,谷歌服务",
+    "RULE-SET,google-mrs,REJECT",
     "RULE-SET,microsoft-mrs,微软服务",
     "RULE-SET,onedrive-mrs,微软服务",
     "RULE-SET,apple-mrs,苹果服务",
@@ -628,7 +646,8 @@ function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP,
         if (domainRule || ipRule || extraSet) specific.push(normalized);
         else fallback.push(normalized);
     }
-    const rules = [...guard, ...specific, ...serviceRules, ...generalRules.slice(0, -1), ...fallback, "MATCH,选择节点"];
+    // 业务规则优先于旧订阅的直连例外，避免指定出口被覆盖。
+    const rules = [...guard, ...serviceRules, ...specific, ...generalRules.slice(0, -1), ...fallback, "MATCH,选择节点"];
     return {rules: [...new Set(rules)], "rule-providers": providers, "proxy-groups": proxyGroups};
 }
 
@@ -758,21 +777,23 @@ function regionCondition(country, index) {
     return "^(?:" + noEarlierFlag + ".*" + meta.flag + "|(?!.*(?:" + anyFlag + "))" + noEarlier + ".*(?:" +
         normalizeCountryPattern(meta.pattern) + "))";
 }
-function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordinaryProviders, frontProviderNames, frontExcluded) {
+function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNames, frontExcluded, injectedISP) {
     const nodes = config.proxies || [];
-    const pick = (name, icon, proxies) => ({name, icon, type:"select", proxies});
+    const pick = (name, icon, proxies, providers = {}) => ({name, icon, type:"select", proxies, ...providers});
     const excludedNames = [...frontExcluded].map(name => name.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, "\\$&"));
     const sharedExclusions = [...ordinaryExclusions];
     if (excludedNames.length) sharedExclusions.push("^(?:" + excludedNames.join("|") + ")(?: \\[前置-[a-f0-9-]+\\])?$");
-    // 落地节点也是可用出口，保留在地区、测速和故障转移组；仅前置组排除落地以防代理链回环。
-    const normalExclusions = sharedExclusions;
+    // 自动分组保留 VPS，避免主动测速或自动切换到付费 ISP。自定义 ISP 名称按实际注入名称识别。
+    const ispExclusions = [ispOnlySource];
+    if (injectedISP) ispExclusions.push("^" + injectedISP.name.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, "\\$&") + "$");
+    const normalExclusions = [...sharedExclusions, ...ispExclusions];
     const test = {url:"https://cp.cloudflare.com/generate_204", interval:600, lazy:true};
     const auto = {type:"url-test", ...test, tolerance:50};
-    function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false) {
+    function candidates(required, excluded, providers = ordinaryProviders, isFront = false) {
         const include = required ? new RegExp(required, "iu") : null;
         const excludeSource = excluded.map(s => "(?:" + s + ")").join("|");
         const exclude = excludeSource ? new RegExp(excludeSource, "iu") : null;
-        const proxies = nodes.filter(p => (manual || !nonTransportSet.has(String(p.type).toLowerCase())) &&
+        const proxies = nodes.filter(p => !nonTransportSet.has(String(p.type).toLowerCase()) &&
             (!isFront || ((!p["dialer-proxy"] || p["dialer-proxy"] === "DIRECT") && !frontExcluded.has(p.name))) &&
             (!include || include.test(p.name)) && (!exclude || !exclude.test(p.name))).map(p => p.name);
         const result = {"empty-fallback":"REJECT"};
@@ -781,7 +802,7 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
             result.use = providers;
             if (required) result.filter = "(?i)" + required;
             if (excludeSource) result["exclude-filter"] = "(?i)" + excludeSource;
-            if (!manual) result["exclude-type"] = nonTransportTypes.join("|");
+            result["exclude-type"] = nonTransportTypes.join("|");
         }
         if (!proxies.length && !providers.length) result.proxies = ["REJECT"];
         return result;
@@ -813,44 +834,57 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const normal = candidates("", normalExclusions);
     const highGroups = active(highMembers) ? ["高倍率节点"] : [];
     const lowGroups = active(lowMembers) ? ["低倍率节点"] : [];
-    const defaultSelector = ["延迟自动", "故障转移", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
-    const defaultProxies = ["选择节点", "延迟自动", ...(landingOn ? ["落地节点"] : []), ...highGroups, ...regions, ...lowGroups, "手动选择"];
-    // AI 可独立切换地区；ISP 仅作为优先候选，不再限制其他出口。
-    const aiChoices = [...new Set([...aiNodeProxies, ...(landingOn ? ["落地节点"] : []), ...regions, "手动选择", "REJECT"])];
-    const manual = candidates("", [], providerNames, false, true);
-    manual.proxies = ["负载均衡(散列)", "负载均衡(轮询)", ...(manual.proxies || []).filter(n=>n!=="REJECT")];
-    const frontExclusions = [...sharedExclusions, landingKeywordSource];
+    // 本地节点直接列出，动态集合通过各组独立的筛选条件加载，避免共享一个落地选择。
+    const {proxies: exitNames = [], ...exitProviders} = landingOn
+        ? candidates(landingKeywordSource, sharedExclusions) : {};
+    const directChoices = exitNames.filter(name => name !== "REJECT");
+    // 普通业务只展开 VPS，ISP 仅供三个 AI 组和谷歌服务独立选择。
+    const vpsChoices = directChoices.filter(name => vpsRegex.test(name) && !ispOnlyRegex.test(name) && name !== injectedISP?.name);
+    const defaultSelector = ["延迟自动", "故障转移", ...vpsChoices, ...highGroups, ...regions, ...lowGroups, "手动选择", "DIRECT"];
+    const defaultProxies = ["选择节点", "延迟自动", ...vpsChoices, ...highGroups, ...regions, ...lowGroups, "手动选择"];
+    const vpsProviders = exitProviders.use ? {...exitProviders, filter:"(?i)" + vpsSource,
+        "exclude-filter":"(?i)" + normalExclusions.map(s => "(?:" + s + ")").join("|")} : {};
+    // 内核也会对显式成员执行类型排除。保留 REJECT，继续过滤直连及其他非代理类型。
+    const aiProviders = exitProviders.use ? {...exitProviders,
+        "exclude-type":nonTransportTypes.filter(type => type !== "reject").join("|")} : {};
+    const googleChoices = [...new Set([vpsChoices[0] || "REJECT", ...directChoices, ...regions, "手动选择", "REJECT"])];
+    const aiChoices = [...new Set([injectedISP?.name || "REJECT", ...directChoices, "手动选择", "REJECT"])];
+    // 手动选择只列出实际代理，避免通过负载均衡或直连类型绕过固定出口。
+    const manualNames = (normal.proxies || []).filter(name => name !== "REJECT");
+    const frontExclusions = [...normalExclusions, frontBlockedSource];
     const allGroups = [
         {name:"延迟自动", icon:K+"Auto.png", ...auto, interval:300, lazy:false, ...normal},
-        pick("选择节点", K+"Ingress.png", defaultSelector),
-        {name:"手动选择", icon:K+"Available.png", type:"select", ...manual},
+        pick("选择节点", K+"Ingress.png", defaultSelector, vpsProviders),
+        {name:"手动选择", icon:K+"Available.png", type:"select", ...normal},
         ...(landingOn ? [
             {name:FRONT_GROUP, icon:K+"Area.png", type:"select", ...candidates("", frontExclusions, frontProviderNames, true)},
-            {name:"落地节点", icon:K+"Airport.png", type:"select", ...candidates(landingKeywordSource, ordinaryExclusions)}
         ] : []),
         {name:"故障转移", icon:K+"Bypass.png", type:"fallback", ...test, lazy:false, ...normal},
         {name:"负载均衡(散列)", icon:KT+"Round_Robin_1.png", type:"load-balance", strategy:"consistent-hashing", ...test, ...normal},
         {name:"负载均衡(轮询)", icon:KT+"Round_Robin.png", type:"load-balance", strategy:"round-robin", ...test, ...normal},
         ...filtered
     ];
-    const sel = pick;
+    const sel = (name, icon, proxies, providers = vpsProviders) => pick(name, icon, proxies, providers);
     allGroups.push(
         sel("静态资源", K + "Cloudflare.png", defaultProxies),
-        sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices]),
-        sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices]),
-        sel("AI服务", K + "AI.png", [...aiChoices]),
+        sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices], aiProviders),
+        sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices], aiProviders),
+        sel("AI服务", K + "AI.png", [...aiChoices], aiProviders),
         sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
         sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
         sel("开发服务", K + "Proxy.png", defaultProxies),
         sel("社交通讯", K + "Telegram.png", defaultProxies),
         sel("媒体服务", K + "ForeignMedia.png", defaultProxies),
         sel("SSH(22端口)", K + "Server.png", ["直连", ...defaultProxies]),
-        sel("谷歌服务", V.replace("flags/", "google.svg"), defaultProxies),
+        sel("谷歌服务", V.replace("flags/", "google.svg"), googleChoices, aiProviders),
         sel("苹果服务", K + "Apple.png", ["直连", ...defaultProxies]),
         sel("微软服务", K + "Microsoft.png", ["直连", ...defaultProxies]),
-        sel("直连", K + "Direct.png", ["DIRECT", "选择节点"]),
-        sel("广告拦截", K + "AdBlack.png", ["REJECT", "直连"])
+        pick("直连", K + "Direct.png", ["DIRECT", "选择节点"]),
+        pick("广告拦截", K + "AdBlack.png", ["REJECT", "直连"])
     );
+    // 全局模式复用手动组的节点和集合过滤条件，避免把 ISP 直接暴露给通用出口。
+    allGroups.push({...normal, name:"GLOBAL", icon:K+"Global.png", type:"select",
+        proxies:[...allGroups.map(g=>g.name), ...manualNames]});
     return allGroups;
 }
 
@@ -866,7 +900,6 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
 function main(config) {
     const server = String(ispProxy.server ?? "").trim();
     const port = Number(ispProxy.port);
-    const ispRequested = Boolean(server || ispProxy.username || ispProxy.password);
     const validISP = server && ispProxy.type === "socks5" && Number.isInteger(port) && port > 0 && port <= 65535
         && Boolean(ispProxy.username) === Boolean(ispProxy.password);
     const label = String(ispProxy.name || "").trim() || "ISP 落地";
@@ -914,12 +947,12 @@ function main(config) {
     const providerNames = Object.keys(originalProviders);
     config = {...config, proxies:deduplicatedProxies};
     if (config["proxy-providers"]) config["proxy-providers"] = originalProviders;
-    // 未传 landing 时根据订阅节点自动建组；显式 false 仍可关闭，注入的 ISP 始终需要落地组。
+    // 远程集合在覆写时无法枚举节点，交给内核按名称筛选。显式关闭时仍保留注入 ISP 所需的前置。
     const knownNodes = deduplicatedProxies.concat(...Object.values(originalProviders)
         .map(provider => Array.isArray(provider.payload) ? provider.payload : []));
     const hasLandingNodes = knownNodes.some(p=>p && !nonTransportSet.has(String(p.type).toLowerCase()) && ispRegex.test(p.name));
-    const landingOn = Boolean((ispName || (landing ?? hasLandingNodes)) && (providerNames.length || hasLandingNodes));
-    const aiNodeProxies = ispName ? [ispName] : [];
+    const dynamicProviders = Object.values(originalProviders).some(provider => !Array.isArray(provider.payload));
+    const landingOn = Boolean((ispName || (landing ?? (hasLandingNodes || dynamicProviders))) && (providerNames.length || hasLandingNodes));
     const frontExcluded = new Set();
     // 已存在的 FRP 专用策略组可能使用不带 FRP 字样的节点名。
     const frpNames = new Set(sourceGroups.filter(g => /(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(g.name)).map(g=>g.name));
@@ -929,16 +962,7 @@ function main(config) {
     const ordinaryProviders = providerNames.filter(name => !frpProviders.has(name) && !/(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(name));
     const frontProviders = landingOn && ordinaryProviders.length
         ? frontProviderCandidates(config, ordinaryProviders, usedNames) : [];
-    const proxyGroups = buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordinaryProviders, frontProviders, frontExcluded);
-    const manualNames = deduplicatedProxies.map(p=>p.name);
-    proxyGroups.push({
-        name:"GLOBAL", icon:K+"Global.png", type:"select",
-        proxies:[...proxyGroups.map(g=>g.name),...manualNames],
-        ...(providerNames.length ? {use:providerNames} : {})
-    });
-    if (!ispRequested) {
-        proxyGroups.push({name:manualAIGroup, type:"select", hidden:true, proxies:["选择节点"]});
-    }
+    const proxyGroups = buildProxyGroups(config, landingOn, ordinaryProviders, frontProviders, frontExcluded, injectedISP);
 
     const ipv6 = getBoolArg(inArg.ipv6, config.ipv6 ?? config.dns?.ipv6 ?? ipv6Enabled);
     if (fullConfig) config = {
