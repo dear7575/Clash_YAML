@@ -164,16 +164,16 @@ const countriesMeta = {
     "阿根廷": region("🇦🇷", "(?i)阿根廷|布宜诺斯|\\bAR\\b|Argentina|🇦🇷", KT + "Argentina.png"),
     "越南": region("🇻🇳", "(?i)越南|河内|胡志明|\\bVN\\b|Vietnam|🇻🇳", V + "vn.svg"),
     "巴西": region("🇧🇷", "(?i)巴西|圣保罗|里约|\\bBR\\b|Brazil|🇧🇷", KT + "Brazil.png"),
-    "罗马尼亚": region("🇷🇴", "(?i)罗马尼亚|布加勒斯特|\\bRO\\b|Romania|🇷🇴", KR + "Romania.png"),
-    "波兰": region("🇵🇱", "(?i)波兰|华沙|\\bPL\\b|Poland|🇵🇱", KR + "Poland.png"),
+    "罗马尼亚": region("🇷🇴", "(?i)罗马尼亚|布加勒斯特|\\bRO\\b|Romania|🇷🇴", V + "ro.svg"),
+    "波兰": region("🇵🇱", "(?i)波兰|华沙|\\bPL\\b|Poland|🇵🇱", V + "pl.svg"),
     "土耳其": region("🇹🇷", "(?i)土耳其|伊斯坦布尔|\\bTR\\b|Turkey|🇹🇷", KR + "Turkey.png"),
-    "爱尔兰": region("🇮🇪", "(?i)爱尔兰|都柏林|\\bIE\\b|Ireland|🇮🇪", KR + "Ireland.png"),
-    "捷克": region("🇨🇿", "(?i)捷克|布拉格|\\bCZ\\b|Czech|🇨🇿", KR + "Czech_Republic.png"),
-    "新西兰": region("🇳🇿", "(?i)新西兰|奥克兰|\\bNZ\\b|New Zealand|🇳🇿", KR + "New_Zealand.png"),
-    "南非": region("🇿🇦", "(?i)南非|开普敦|\\bZA\\b|South Africa|🇿🇦", KR + "South_Africa.png"),
-    "墨西哥": region("🇲🇽", "(?i)墨西哥|墨西哥城|\\bMX\\b|Mexico|🇲🇽", KR + "Mexico.png"),
-    "以色列": region("🇮🇱", "(?i)以色列|特拉维夫|\\bIL\\b|Israel|🇮🇱", KR + "Israel.png"),
-    "葡萄牙": region("🇵🇹", "(?i)葡萄牙|里斯本|\\bPT\\b|Portugal|🇵🇹", KR + "Portugal.png"),
+    "爱尔兰": region("🇮🇪", "(?i)爱尔兰|都柏林|\\bIE\\b|Ireland|🇮🇪", V + "ie.svg"),
+    "捷克": region("🇨🇿", "(?i)捷克|布拉格|\\bCZ\\b|Czech|🇨🇿", V + "cz.svg"),
+    "新西兰": region("🇳🇿", "(?i)新西兰|奥克兰|\\bNZ\\b|New Zealand|🇳🇿", V + "nz.svg"),
+    "南非": region("🇿🇦", "(?i)南非|开普敦|\\bZA\\b|South Africa|🇿🇦", V + "za.svg"),
+    "墨西哥": region("🇲🇽", "(?i)墨西哥|墨西哥城|\\bMX\\b|Mexico|🇲🇽", V + "mx.svg"),
+    "以色列": region("🇮🇱", "(?i)以色列|特拉维夫|\\bIL\\b|Israel|🇮🇱", V + "il.svg"),
+    "葡萄牙": region("🇵🇹", "(?i)葡萄牙|里斯本|\\bPT\\b|Portugal|🇵🇹", V + "pt.svg"),
     // 区域标签放最后，避免带国家的节点被宽泛规则提前命中
     "欧洲": region("🇪🇺", "(?i)欧洲|欧盟|\\bEU\\b|Europe|🇪🇺", TW + "1f1ea-1f1fa.svg"),
     "联合国": region("🇺🇳", "(?i)联合国|\\bUN\\b|United Nations|🇺🇳", TW + "1f1fa-1f1f3.svg")
@@ -258,24 +258,80 @@ const walletServices = [
     {name:"PayFun", key:"wallet-payfun", domains:["payfun.com"], apps:["payfun.keysecure.android"], source:"https://www.payfun.com/"}
 ];
 
-// Android 本机代理可按包名识别 App；共享 RPC / 登录 / 新域名仍跟随发起连接的 App。
-// 浏览器和无法识别包名的连接，再按下方域名规则分组。
-// 不支持 UDP 的已选出口会被 Mihomo 跳过，因此紧跟 REJECT，避免落到后续直连规则。
-function buildWalletRules() {
+// 手机常用分组。专用域名只补充明确归属的服务，共用登录、下载和 CDN 优先按应用识别。
+const mobileServices = [
+    {name:"音乐服务", key:"app-music", icon:"Spotify", prefer:"美国节点",
+        apps:["com.spotify.music", "com.apple.android.music", "com.google.android.apps.youtube.music", "com.aspiro.tidal", "deezer.android.app"],
+        domains:["music.youtube.com", "music.apple.com", "spotify.com", "scdn.co", "tidal.com", "tidalhifi.com", "deezer.com", "dzcdn.net"],
+        sets:["applemusic"]},
+    {name:"影视服务", key:"app-video", icon:"Netflix", prefer:"新加坡节点",
+        apps:["com.netflix.mediaclient", "com.disney.disneyplus", "com.wbd.stream", "com.hulu.plus", "com.amazon.avod.thirdpartyclient", "com.apple.atve.sony.appletv", "com.apple.atve.androidtv.appletv"],
+        domains:["primevideo.com", "amazonvideo.com", "aiv-cdn.net", "tv.apple.com", "play.max.com", "hbomax.com"],
+        sets:["netflix-mrs", "hulu", "disney", "hbo", "bahamut-mrs"]},
+    {name:"YouTube", key:"app-youtube", icon:"YouTube", prefer:"香港节点",
+        apps:["com.google.android.youtube", "com.google.android.apps.youtube.kids", "com.google.android.youtube.tv"],
+        domains:["youtube.com", "youtu.be", "youtubekids.com"], sets:["youtube"]},
+    {name:"TikTok", key:"app-tiktok", icon:"TikTok", fixed:true,
+        apps:["com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go", "com.ss.android.ugc.tiktok.lite"],
+        domains:["tiktok.com", "tiktokcdn.com"], sets:["tiktok-mrs"]},
+    {name:"游戏服务", key:"app-games", icon:"Game", prefer:"香港节点",
+        apps:["com.valvesoftware.android.steam.community", "com.microsoft.xboxone.smartglass", "com.scee.psxandroid", "com.nintendo.znca", "com.epicgames.portal"],
+        domains:["xbox.com", "xboxlive.com", "playstation.com", "playstation.net", "nintendo.com", "nintendo.net"],
+        sets:["steam", "epicgames", "ea", "ubisoft", "blizzard"]},
+    {name:"社交平台", key:"app-social", icon:"Twitter", fixed:true,
+        apps:["com.twitter.android", "com.instagram.android", "com.instagram.barcelona", "com.facebook.katana", "com.reddit.frontpage", "com.linkedin.android"],
+        domains:["threads.net", "threads.com", "x.com"], sets:["twitter", "facebook", "instagram", "linkedin", "reddit"]},
+    {name:"即时通讯", key:"app-chat", icon:"Telegram", prefer:"香港节点",
+        apps:["org.telegram.messenger", "org.telegram.messenger.web", "com.whatsapp", "com.whatsapp.w4b", "com.discord", "org.thoughtcrime.securesms", "jp.naver.line.android", "com.facebook.orca"],
+        domains:["signal.org", "signal.art", "line.me", "line-apps.com", "line-scdn.net", "messenger.com"],
+        sets:["telegram-mrs", "discord", "whatsapp"]},
+    {name:"海外购物", key:"app-shopping", icon:"Amazon", prefer:"美国节点",
+        apps:["com.amazon.mShop.android.shopping", "com.ebay.mobile", "com.alibaba.aliexpresshd", "com.einnovation.temu"],
+        domains:["amazon.com", "amazon.co.jp", "amazon.co.uk", "ebay.com", "ebayimg.com", "aliexpress.com", "temu.com"]},
+    {name:"云盘存储", key:"app-drive", icon:"Google_Drive", prefer:"低倍率节点",
+        apps:["com.dropbox.android", "com.microsoft.skydrive", "com.google.android.apps.docs", "mega.privacy.android.app"],
+        domains:["drive.google.com", "drive.usercontent.google.com", "drive.googleapis.com", "mega.nz", "mega.io", "mega.co.nz"],
+        sets:["dropbox", "onedrive-mrs"]},
+    {name:"应用商店", key:"app-store", icon:"App_Store", prefer:"美国节点",
+        apps:["com.android.vending", "com.apkmirror.helper.prod", "org.fdroid.fdroid"],
+        domains:["play.google.com", "play.googleapis.com", "android.clients.google.com", "apps.apple.com", "itunes.apple.com", "apkmirror.com", "f-droid.org"]},
+    {name:"国际支付", key:"app-payment", icon:"PayPal", fixed:true,
+        apps:["com.paypal.android.p2pmobile", "com.paypal.merchant.client", "com.stripe.android.dashboard"],
+        domains:["paypal.com", "paypalobjects.com", "stripe.com", "stripe.network"], sets:["paypal", "visa", "mastercard", "stripe"]},
+    {name:"教育学术", key:"app-education", icon:"Scholar", prefer:"选择节点",
+        apps:["org.coursera.android", "org.edx.mobile", "com.udemy.android", "org.khanacademy.android"],
+        domains:["scholar.google.com", "scholar.googleusercontent.com", "arxiv.org"], sets:["coursera", "edx", "udemy", "khanacademy", "category-scholar-!cn"]},
+    {name:"成人媒体", key:"app-adult", icon:"Pornhub", prefer:"低倍率节点",
+        apps:["com.pornhub.app"], domains:["pornhub.com", "phncdn.com", "xvideos.com", "xnxx.com", "xhamster.com"], sets:["category-porn"]},
+    {name:"下载服务", key:"app-download", icon:"Download", prefer:"低倍率节点",
+        apps:["com.dv.adm", "org.freedownloadmanager.fdm"],
+        domains:["dl.google.com", "download.microsoft.com", "windowsupdate.com", "swcdn.apple.com", "updates.cdn-apple.com", "release-assets.githubusercontent.com", "downloads.sourceforge.net"]},
+    {name:"网络检测", key:"app-test", icon:"Speedtest", prefer:"选择节点",
+        apps:["org.zwanoo.android.speedtest", "com.netflix.Speedtest", "com.ubnt.usurvey"],
+        domains:["speedtest.net", "ooklaserver.net", "fast.com", "ipinfo.io", "ipify.org", "ip.sb", "ifconfig.me", "ipleak.net", "browserleaks.com", "speed.cloudflare.com"],
+        hosts:["2026.ip138.com", "my.ip.cn"], sets:["category-speedtest"]}
+];
+
+/**
+ * 优先匹配 Android 包名，再匹配专用域名，最后使用宽泛的远程规则集。
+ * @param {Array<Object>} services 按优先级排列的应用定义
+ * @returns {string[]} 每个条件附带拒绝兜底，防止不支持 UDP 时切换出口
+ */
+function buildAppRules(services) {
     const rules = [];
-    for (const service of walletServices) {
-        for (const app of service.apps || []) {
-            rules.push("PROCESS-NAME," + app + "," + service.name, "PROCESS-NAME," + app + ",REJECT");
-        }
+    const add = (condition, name) => rules.push(condition + "," + name, condition + ",REJECT");
+    for (const service of services) {
+        for (const app of service.apps) add("PROCESS-NAME," + app, service.name);
     }
-    for (const service of walletServices) {
-        rules.push("RULE-SET," + service.key + "," + service.name, "RULE-SET," + service.key + ",REJECT");
+    for (const service of services) add("RULE-SET," + service.key, service.name);
+    for (const service of services) {
+        for (const key of service.sets || []) add("RULE-SET," + key, service.name);
     }
     return rules;
 }
 
 const ruleProviders = {
-    ...Object.fromEntries(walletServices.map(service => [
+    ...Object.fromEntries([...walletServices, ...mobileServices].map(service => [
         service.key, inline([...service.domains.map(domain => "+." + domain), ...(service.hosts || [])])
     ])),
     "overseas-ai-extra": inline([
@@ -310,6 +366,8 @@ const ruleProviders = {
     "heroku": geosite("heroku"),
     "dropbox": geosite("dropbox"),
     "category-dev": geosite("category-dev"),
+    "category-porn": geosite("category-porn"),
+    "category-speedtest": geosite("category-speedtest"),
     "category-ads-all": geosite("category-ads-all"),
     "category-ai-chat-!cn": geosite("category-ai-chat-!cn"),
     "youtube": geosite("youtube"),
@@ -404,9 +462,6 @@ const ruleProviders = {
 };
 
 const initialRules = [
-    // IP 检测探针跟随选择节点
-    "DOMAIN,2026.ip138.com,选择节点",
-    "DOMAIN,my.ip.cn,选择节点",
     ...(blockStun ? [
         "DOMAIN-KEYWORD,stun,REJECT",
         "DST-PORT,3478,REJECT",
@@ -467,6 +522,10 @@ const serviceRules = [
     "RULE-SET,ibkr-domains,盈透服务",
     "RULE-SET,schwab-domains,嘉信服务",
 
+    ...buildAppRules(mobileServices),
+    "GEOSITE,SPOTIFY,音乐服务",
+    "GEOSITE,SPOTIFY,REJECT",
+
     // -------- 开发服务 --------
     "RULE-SET,category-dev,开发服务",
     "RULE-SET,github-domains,开发服务",
@@ -475,58 +534,17 @@ const serviceRules = [
     "RULE-SET,azure,开发服务",
     "RULE-SET,digitalocean,开发服务",
     "RULE-SET,heroku,开发服务",
-    "RULE-SET,dropbox,开发服务",
-
-    // -------- 通讯与社交 --------
-    "RULE-SET,telegram-mrs,社交通讯",
-    "RULE-SET,discord,社交通讯",
-    "RULE-SET,whatsapp,社交通讯",
-    "RULE-SET,facebook,社交通讯",
-    "RULE-SET,instagram,社交通讯",
-    "RULE-SET,twitter,社交通讯",
-    "RULE-SET,linkedin,社交通讯",
-    "RULE-SET,reddit,社交通讯",
     "RULE-SET,wikipedia,选择节点",
+    "RULE-SET,amazon,海外购物",
+    "RULE-SET,amazon,REJECT",
 
-    // -------- 内容与流媒体 --------
-    "RULE-SET,youtube,媒体服务",
-    "RULE-SET,tiktok-mrs,媒体服务",
-    "RULE-SET,netflix-mrs,媒体服务",
-    "GEOSITE,SPOTIFY,媒体服务",
-    "RULE-SET,hulu,媒体服务",
-    "RULE-SET,disney,媒体服务",
-    "RULE-SET,hbo,媒体服务",
-    "RULE-SET,bahamut-mrs,媒体服务",
-    "RULE-SET,amazon,选择节点",
-
-    // -------- 教育、游戏与专项 --------
-    "RULE-SET,coursera,选择节点",
-    "RULE-SET,edx,选择节点",
-    "RULE-SET,udemy,选择节点",
-    "RULE-SET,khanacademy,选择节点",
-    "RULE-SET,category-scholar-!cn,选择节点",
-    "RULE-SET,steam,选择节点",
-    "RULE-SET,epicgames,选择节点",
-    "RULE-SET,ea,选择节点",
-    "RULE-SET,ubisoft,选择节点",
-    "RULE-SET,blizzard,选择节点",
-
-    // -------- 系统、云盘与生态 --------
+    // -------- 系统与生态 --------
     "RULE-SET,google-mrs,谷歌服务",
     "RULE-SET,google-mrs,REJECT",
     "RULE-SET,microsoft-mrs,微软服务",
-    "RULE-SET,onedrive-mrs,微软服务",
     "RULE-SET,apple-mrs,苹果服务",
-    "RULE-SET,applemusic,苹果服务",
     "RULE-SET,icloud,苹果服务",
-    "RULE-SET,apple,苹果服务",
-
-    // -------- 金融与支付 --------
-    "RULE-SET,paypal,选择节点",
-    "RULE-SET,visa,选择节点",
-    "RULE-SET,mastercard,选择节点",
-    "RULE-SET,stripe,选择节点",
-    "RULE-SET,wise,选择节点"
+    "RULE-SET,apple,苹果服务"
 ];
 
 const generalRules = [
@@ -551,8 +569,10 @@ const generalRules = [
     "RULE-SET,tld-not-cn,选择节点",
     "RULE-SET,geolocation-!cn,选择节点",
     "GEOSITE,GFW,选择节点",
-    "GEOIP,TELEGRAM,社交通讯,no-resolve",
-    "GEOIP,NETFLIX,媒体服务,no-resolve",
+    "GEOIP,TELEGRAM,即时通讯,no-resolve",
+    "GEOIP,TELEGRAM,REJECT,no-resolve",
+    "GEOIP,NETFLIX,影视服务,no-resolve",
+    "GEOIP,NETFLIX,REJECT,no-resolve",
     "RULE-SET,cncidr,直连,no-resolve",
     "RULE-SET,lancidr,直连,no-resolve",
     "MATCH,选择节点"
@@ -703,7 +723,8 @@ function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP,
         [name, provider.proxy ? {...provider, proxy: rename(provider.proxy)} : provider]);
     const providers = {...Object.fromEntries(incomingProviders), ...ruleProviders};
     // 钱包规则先于导入的指定域名 / IP / 扩展规则集，防止接口被旧直连规则抢走。
-    const guard = [...initialRules, ...buildAIRules(allowISPUDP), ...safetyAndSSHRules, ...buildWalletRules()];
+    const guard = [...initialRules, ...buildAIRules(allowISPUDP), ...safetyAndSSHRules,
+        ...buildAppRules(walletServices), "RULE-SET,wise,Wise", "RULE-SET,wise,REJECT"];
     const owned = new Set([...guard, ...serviceRules, ...generalRules, ...buildAIRules(!allowISPUDP),
         "DOMAIN-KEYWORD,stun,REJECT", "DST-PORT,3478,REJECT", "DST-PORT,5349,REJECT"]);
     const specific = [];
@@ -835,7 +856,8 @@ const reservedNodeNames = new Set([
     "前置代理", "落地节点", "延迟自动", "选择节点", "手动选择", "故障转移",
     "负载均衡(散列)", "负载均衡(轮询)", "高倍率节点", "低倍率节点", manualAIGroup,
     "静态资源", "ChatGPT", "Claude", "AI服务", "盈透服务", "嘉信服务", "开发服务",
-    "社交通讯", "媒体服务", "SSH(22端口)", "谷歌服务", "苹果服务", "微软服务", "直连", "广告拦截",
+    "媒体服务", "SSH(22端口)", "谷歌服务", "苹果服务", "微软服务", "直连", "广告拦截",
+    ...mobileServices.map(service => service.name),
     ...walletServices.map(service => service.name),
     ...Object.keys(countriesMeta).map(name => name + "节点"), "其他节点"
 ]);
@@ -1033,30 +1055,46 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
         {name:"故障转移", icon:K+"Bypass.png", type:"fallback", ...test, lazy:false, ...normal},
         {name:"负载均衡(散列)", icon:KT+"Round_Robin_1.png", type:"load-balance", strategy:"consistent-hashing", ...test, ...normal},
         {name:"负载均衡(轮询)", icon:KT+"Round_Robin.png", type:"load-balance", strategy:"round-robin", ...test, ...normal},
-        ...filtered
     ];
     const sel = (name, icon, proxies, providers = vpsProviders) => pick(name, icon, proxies, providers);
+    // 集合加载前不能保证地区组非空，只默认选用已有实际节点的地区或低倍率组。
+    const available = new Set(filtered.filter(g => g.proxies?.length).map(g => g.name));
+    const fixedProviders = vpsProviders.use ? {...vpsProviders, "exclude-type":aiProviders["exclude-type"]} : {};
+    const appGroups = mobileServices.map(service => {
+        const icon = K + service.icon + ".png";
+        if (service.fixed) {
+            // 社交、短视频及支付优先固定 VPS。没有本地 VPS 时等待用户手选，避免自动更换出口。
+            return sel(service.name, icon, [...vpsChoices, "REJECT", "手动选择"], fixedProviders);
+        }
+        if (service.prefer === "选择节点") return sel(service.name, icon, [...defaultProxies]);
+        const preferred = available.has(service.prefer) ? service.prefer : "延迟自动";
+        const choices = [...new Set([preferred, ...defaultProxies.slice(1)])];
+        return sel(service.name, icon, choices);
+    });
     allGroups.push(
-        ...walletServices.map(service => pick(service.name, walletIcons[service.key], [...walletChoices])),
-        sel("静态资源", K + "Cloudflare.png", defaultProxies),
+        ...appGroups,
         sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices], aiProviders),
         sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices], aiProviders),
         sel("AI服务", K + "AI.png", [...aiChoices], aiProviders),
-        sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
-        sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
+        sel("静态资源", K + "Cloudflare.png", defaultProxies),
         sel("开发服务", K + "Proxy.png", defaultProxies),
-        sel("社交通讯", K + "Telegram.png", defaultProxies),
-        sel("媒体服务", K + "ForeignMedia.png", defaultProxies),
+        // 兼容引用旧媒体组的订阅规则，不占用手机列表位置。
+        {...sel("媒体服务", K + "ForeignMedia.png", defaultProxies), hidden:true},
         sel("SSH(22端口)", K + "Server.png", ["直连", ...defaultProxies]),
         sel("谷歌服务", V.replace("flags/", "google.svg"), googleChoices, aiProviders),
         sel("苹果服务", K + "Apple.png", ["直连", ...defaultProxies]),
         sel("微软服务", K + "Microsoft.png", ["直连", ...defaultProxies]),
         pick("直连", K + "Direct.png", ["DIRECT", "选择节点"]),
-        pick("广告拦截", K + "AdBlack.png", ["REJECT", "直连"])
+        pick("广告拦截", K + "AdBlack.png", ["REJECT", "直连"]),
+        // 手机端先展示常用应用，再列出地区和倍率组，金融类集中放在末尾。
+        ...filtered,
+        sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
+        sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
+        ...walletServices.map(service => pick(service.name, walletIcons[service.key], [...walletChoices]))
     );
     // 全局模式复用手动组的节点和集合过滤条件，避免把 ISP 直接暴露给通用出口。
     allGroups.push({...normal, name:"GLOBAL", icon:K+"Global.png", type:"select",
-        proxies:[...allGroups.map(g=>g.name), ...manualNames]});
+        proxies:[...allGroups.filter(g=>!g.hidden).map(g=>g.name), ...manualNames]});
     return allGroups;
 }
 
