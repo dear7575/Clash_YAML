@@ -1072,7 +1072,7 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
         return sel(service.name, icon, choices);
     });
     allGroups.push(
-        ...appGroups,
+        ...filtered,
         sel("ChatGPT", "https://cdn.jsdelivr.net/gh/powerfullz/override-rules@master/icons/chatgpt.png", [...aiChoices], aiProviders),
         sel("Claude", "https://cdn.jsdelivr.net/gh/lobehub/lobe-icons@master/packages/static-png/dark/claude-color.png", [...aiChoices], aiProviders),
         sel("AI服务", K + "AI.png", [...aiChoices], aiProviders),
@@ -1086,11 +1086,10 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
         sel("微软服务", K + "Microsoft.png", ["直连", ...defaultProxies]),
         pick("直连", K + "Direct.png", ["DIRECT", "选择节点"]),
         pick("广告拦截", K + "AdBlack.png", ["REJECT", "直连"]),
-        // 手机端先展示常用应用，再列出地区和倍率组，金融类集中放在末尾。
-        ...filtered,
         sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
         sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
-        ...walletServices.map(service => pick(service.name, walletIcons[service.key], [...walletChoices]))
+        ...walletServices.map(service => pick(service.name, walletIcons[service.key], [...walletChoices])),
+        ...appGroups
     );
     // 全局模式复用手动组的节点和集合过滤条件，避免把 ISP 直接暴露给通用出口。
     allGroups.push({...normal, name:"GLOBAL", icon:K+"Global.png", type:"select",
