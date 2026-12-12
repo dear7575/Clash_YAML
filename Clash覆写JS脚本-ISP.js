@@ -13,7 +13,8 @@
  *
  * 传入参数（Sub-Store 用 #loadbalance=true&landing=true 传；Clash Party 等不支持传参，直接改下面的默认值）：
  * - loadbalance: 地区组用负载均衡（默认 false）
- * - landing:     启用落地节点功能（默认 false；注入了 ISP 节点时自动开启）
+ * - landing:     默认自动识别订阅中的落地/VPS/DediOne 节点；true 强制启用，false 关闭（注入 ISP 时仍开启）
+ *                可识别顶层节点和内联 payload；仅有远程代理集合时请显式设置 landing=true。
  * - ipv6:        同时设置内核和 DNS IPv6；未传时沿用输入值，均未设置时为 false
  * - full:        输出完整基础配置，用于纯内核启动（默认 false）
  * - keepalive:   启用 tcp-keep-alive（默认 true）
@@ -54,7 +55,7 @@ function getBoolArg(value, defaultValue) {
 }
 
 const loadBalance = getBoolArg(inArg.loadbalance, false),
-    landing = getBoolArg(inArg.landing, false),
+    landing = getBoolArg(inArg.landing, null),
     ipv6Enabled = getBoolArg(inArg.ipv6, false),
     fullConfig = getBoolArg(inArg.full, false),
     keepAliveEnabled = getBoolArg(inArg.keepalive, true),
@@ -63,7 +64,7 @@ const loadBalance = getBoolArg(inArg.loadbalance, false),
 
 // ===================== 关键字 / 过滤规则 =====================
 // ISP / 家宽 / 落地类节点关键字
-const landingKeywordSource = "家宽|家庭|家庭宽带|商宽|商业宽带|星链|Starlink|落地";
+const landingKeywordSource = "家宽|家庭|家庭宽带|商宽|商业宽带|星链|Starlink|落地|(?:^|[^A-Za-z])VPS(?=$|[^A-Za-z])|DediOne";
 const ispRegex = new RegExp(landingKeywordSource, "i");
 
 // 低倍率 / 高倍率
@@ -763,7 +764,8 @@ function buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordin
     const excludedNames = [...frontExcluded].map(name => name.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, "\\$&"));
     const sharedExclusions = [...ordinaryExclusions];
     if (excludedNames.length) sharedExclusions.push("^(?:" + excludedNames.join("|") + ")(?: \\[前置-[a-f0-9-]+\\])?$");
-    const normalExclusions = landingOn ? [...sharedExclusions, landingKeywordSource] : sharedExclusions;
+    // 落地节点也是可用出口，保留在地区、测速和故障转移组；仅前置组排除落地以防代理链回环。
+    const normalExclusions = sharedExclusions;
     const test = {url:"https://cp.cloudflare.com/generate_204", interval:600, lazy:true};
     const auto = {type:"url-test", ...test, tolerance:50};
     function candidates(required, excluded, providers = ordinaryProviders, isFront = false, manual = false) {
@@ -912,7 +914,11 @@ function main(config) {
     const providerNames = Object.keys(originalProviders);
     config = {...config, proxies:deduplicatedProxies};
     if (config["proxy-providers"]) config["proxy-providers"] = originalProviders;
-    const landingOn = Boolean((landing || ispName) && (providerNames.length || deduplicatedProxies.some(p=>ispRegex.test(p.name))));
+    // 未传 landing 时根据订阅节点自动建组；显式 false 仍可关闭，注入的 ISP 始终需要落地组。
+    const knownNodes = deduplicatedProxies.concat(...Object.values(originalProviders)
+        .map(provider => Array.isArray(provider.payload) ? provider.payload : []));
+    const hasLandingNodes = knownNodes.some(p=>p && !nonTransportSet.has(String(p.type).toLowerCase()) && ispRegex.test(p.name));
+    const landingOn = Boolean((ispName || (landing ?? hasLandingNodes)) && (providerNames.length || hasLandingNodes));
     const aiNodeProxies = ispName ? [ispName] : [];
     const frontExcluded = new Set();
     // 已存在的 FRP 专用策略组可能使用不带 FRP 字样的节点名。
@@ -921,7 +927,7 @@ function main(config) {
         for (const p of g.proxies || []) if (originalNames.has(p)) frontExcluded.add(remapSubscriptionProxyName(p));
     const frpProviders = new Set(sourceGroups.filter(g => frpNames.has(g.name)).flatMap(g => g.use || []));
     const ordinaryProviders = providerNames.filter(name => !frpProviders.has(name) && !/(?:^|[^a-z])FRP(?:$|[^a-z])/i.test(name));
-    const frontProviders = landingOn && (ISP_CHAIN || landing) && ordinaryProviders.length
+    const frontProviders = landingOn && ordinaryProviders.length
         ? frontProviderCandidates(config, ordinaryProviders, usedNames) : [];
     const proxyGroups = buildProxyGroups(config, landingOn, aiNodeProxies, providerNames, ordinaryProviders, frontProviders, frontExcluded);
     const manualNames = deduplicatedProxies.map(p=>p.name);
