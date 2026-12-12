@@ -65,7 +65,7 @@ const excludedTypes = ["direct", "reject", "rejectdrop", "reject-drop", "pass", 
 /**
  * 生成 AI 专用配置。无有效 ISP 时默认拒绝，链式缺少前置时不降级。
  * @param {Object} config Clash 订阅配置，支持顶层节点和代理集合
- * @returns {Object} 仅含两个选择组及 AI 分流规则的配置
+ * @returns {Object} 包含两个可见选择组、隐藏的全局组及 AI 分流规则的配置
  * @throws {TypeError} 输入配置类型不正确时抛出
  */
 function main(config) {
@@ -106,14 +106,17 @@ function main(config) {
     const use = Object.keys(providers);
     const front = [...vps, ...other];
     const groups = [
-        {name:"AI", type:"select", icon:K + "OpenAI.png", "empty-fallback":"REJECT",
+        {name:"AI", type:"select", icon:K + "AI.png", "empty-fallback":"REJECT",
             proxies:validISP ? [ispName, ...vps, "REJECT"] : ["REJECT", ...vps],
             ...(use.length ? {use, filter:"(?i)^(?!.*(?:" + ispPattern + ")).*(?:" + vpsPattern + ")",
                 "exclude-type":excludedTypes.filter(type => type !== "reject").join("|")} : {})},
-        {name:"前置节点", type:"select", icon:K + "Global.png", "empty-fallback":"REJECT",
+        {name:"前置节点", type:"select", icon:K + "Ingress.png", "empty-fallback":"REJECT",
             ...(front.length || !use.length ? {proxies:front.length ? front : ["REJECT"]} : {}),
             ...(use.length ? {use, "exclude-filter":"(?i)" + ispPattern + "|^(?!.*(?:" + vpsPattern + ")).*(?:家宽|家庭宽带|商宽|落地|Starlink|星链)",
-                "exclude-type":excludedTypes.join("|")} : {})}
+                "exclude-type":excludedTypes.join("|")} : {})},
+        // 显式声明全局组，避免内核自动生成无图标的可见组。默认跟随前置节点。
+        {name:"GLOBAL", type:"select", icon:K + "Global.png", hidden:true,
+            proxies:["前置节点", "AI", ...proxies.map(p => p.name), "DIRECT", "REJECT"]}
     ];
 
     const ruleProviders = {"ai-local":{type:"inline", behavior:"domain", payload:aiDomains.map(domain => "+." + domain)}};
