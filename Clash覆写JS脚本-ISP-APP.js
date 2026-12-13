@@ -2,6 +2,10 @@
  * Clash 覆写 JS 脚本（修订版）
  * 原作者：powerfullz  /  自用版：dear7575
  *
+ * ===== 可选 Tailscale 组网 =====
+ * 仅在本地副本中将 tailscaleSSH.enabled 改为 true，并填写目标服务器的组网 IPv4。
+ * 首次连接时在内核日志中打开授权链接。公开分享前请关闭开关并清空 IP。
+ *
  * ===== 使用 IPRoyal ISP 代理 =====
  * 只需要填下面 ispProxy 的 server / port / username / password。
  * ChatGPT、Claude、AI服务均可独立手动选择出口：
@@ -42,6 +46,12 @@ const ispProxy = {
     password: "",
     udp: false           // 服务商明确支持 UDP ASSOCIATE 时可开启
 };
+// ===================== Tailscale SSH 配置（默认关闭） =====================
+const tailscaleSSH = {
+    enabled: false,      // true 开启，false 保持原有 SSH 分流
+    ip: ""               // 目标服务器的 Tailscale IPv4，不含端口和掩码
+};
+
 const manualAIGroup = "手动使用「选择节点」";
 const managedGroupKey = "x-clash-isp-generated";
 
@@ -1103,10 +1113,45 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
  *
  * @param {Object} config Mihomo 输入配置
  * @return {Object} 包含订阅节点和分流规则的 Mihomo 配置
+ * @throws {Error} 启用组网时目标 IP 无效，或专用节点与订阅重名
  * @author leihj
  * @since 2026/12/01 20:25
  */
 function main(config) {
+    const tsEnabled = tailscaleSSH.enabled === true;
+    const tsIP = String(tailscaleSSH.ip ?? "").trim();
+    if (tsEnabled) {
+        // 避免误填公网 IP、掩码或规则片段，错误时停止生成，不回落到通用 SSH 规则。
+        const parts = tsIP.split(".");
+        if (parts.length !== 4 || parts[0] !== "100" || Number(parts[1]) < 64 || Number(parts[1]) > 127 ||
+            !parts.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) {
+            throw new Error("请在 tailscaleSSH.ip 填写有效的 Tailscale IPv4 地址（100.64.0.0/10）");
+        }
+    }
+    const tsNode = {
+        name: "Tailscale-SSH",
+        type: "tailscale",
+        hostname: "flclash-android",
+        "state-dir": "./tailscale-ssh",
+        ephemeral: false,
+        "accept-routes": false
+    };
+    const tsPrefix = "AND,((NETWORK,TCP),(DST-PORT,22),(IP-CIDR,";
+    const tsSuffix = "/32,no-resolve))," + tsNode.name;
+    // 重复覆写、关闭或更换 IP 时清除上次生成的专用节点和规则，保留订阅同名项。
+    const previous = (config.proxies || []).find(p => p.name === tsNode.name);
+    const priorRule = previous && (config.rules || []).find(rule =>
+        typeof rule === "string" && rule.startsWith(tsPrefix) && rule.endsWith(tsSuffix));
+    if (priorRule && Object.keys(tsNode).every(key => previous[key] === tsNode[key]) &&
+        Object.keys(previous).length === Object.keys(tsNode).length) {
+        config = {...config, proxies: config.proxies.filter(p => p !== previous),
+            rules: config.rules.filter(rule => rule !== priorRule)};
+    }
+    if (tsEnabled && ((config.proxies || []).some(p => p.name === tsNode.name) ||
+        (config["proxy-groups"] || []).some(g => g.name === tsNode.name))) {
+        throw new Error("订阅已有同名节点或策略组，请修改 Tailscale-SSH 节点名称");
+    }
+
     const server = String(ispProxy.server ?? "").trim();
     const port = Number(ispProxy.port);
     const validISP = server && ispProxy.type === "socks5" && Number.isInteger(port) && port > 0 && port <= 65535
@@ -1217,5 +1262,10 @@ function main(config) {
         };
     }
 
+    // 原策略组构建完成后再追加专用出站，优先于通用 SSH 和私网直连规则。
+    if (tsEnabled) {
+        config.proxies.push(tsNode);
+        config.rules.unshift(tsPrefix + tsIP + tsSuffix);
+    }
     return config;
 }
