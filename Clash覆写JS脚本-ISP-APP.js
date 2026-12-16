@@ -280,6 +280,8 @@ const walletIcons = {
     "wallet-bitget":"https://web3.bitget.com/apple-touch-icon.png",
     "wallet-bybit":"https://play-lh.googleusercontent.com/8QvJsNNgtd-m28dkcxJjCz19Xwrp7-wjUtqLd1X5qeFvD_dvFBkrcyBLmWap-bf75ruO6Tmp0Tz6T92TTBSB=w240-h480",
     "wallet-payfun":"https://play-lh.googleusercontent.com/pU7ldijk6k3S2wcNWsiASeYGrejykMGg0uKsNQh2WX46hWJeVfdnZRhYimAii3wvb5Jd5RxVYJLDaO2pJWp36w=w240-h480",
+    "wallet-quppy":"https://www.google.com/s2/favicons?domain=quppy.com&sz=128",
+    "wallet-lemfi":"https://www.google.com/s2/favicons?domain=lemfi.com&sz=128",
 };
 const walletServices = [
     {name:"Wise", key:"wallet-wise", domains:["wise.com", "transferwise.com", "wiseturkiye.com.tr"], hosts:["public.envoy.tw.ee", "consumer-onboarding-service.envoy.tw.ee", "wise-app.sng.link"], apps:["com.transferwise.android"], source:"https://docs.wise.com/guides/developer"},
@@ -294,7 +296,9 @@ const walletServices = [
     {name:"Kraken", key:"wallet-kraken", domains:["kraken.com"], hosts:["services.payward.com", "k.k.xyz", "w.k.xyz"], apps:["com.kraken.invest.app", "com.kraken.trade", "com.kraken.superwallet"], source:"https://docs.kraken.com/"},
     {name:"Bitget Wallet", key:"wallet-bitget", domains:["web3.bitget.com", "portal-web3.bitget.com", "web3.bitget.cloud", "web3.bitget.site", "web3.bgw.live", "web3.bgw.world", "web3.bknode.vip", "bitkeep.com", "bitkeep.vip", "bitkeep.io", "bitkeep.fun", "bgwapi.io", "bkcode.vip"], hosts:["web-ssr.bitkeep.zone", "newshare.bwb.global", "cdn.jjdsn.site", "static-web.jjdsn.vip", "bitgetwallet.onelink.me"], apps:["com.bitkeep.wallet"], source:"https://web3.bitget.com/en/docs/authentication"},
     {name:"Bybit", key:"wallet-bybit", domains:["bybit.com", "bytick.com", "bybit.tr", "bybit.kz", "bybitgeorgia.ge", "bybit.ae", "bybit.eu", "bybit.id", "bycsi.com"], hosts:["api.manepa.jp", "api-testnet.manepa.jp", "api.spark-fintech.com", "api-testnet.spark-fintech.com", "bybit.zendesk.com"], apps:["com.bybit.app"], source:"https://bybit-exchange.github.io/docs/v5/guide"},
-    {name:"PayFun", key:"wallet-payfun", domains:["payfun.com"], apps:["payfun.keysecure.android"], source:"https://www.payfun.com/"}
+    {name:"PayFun", key:"wallet-payfun", domains:["payfun.com"], apps:["payfun.keysecure.android"], source:"https://www.payfun.com/"},
+    {name:"Quppy", key:"wallet-quppy", domains:["quppy.com"], apps:["com.quppy"], source:"https://quppy.com/en/download"},
+    {name:"LemFi", key:"wallet-lemfi", domains:["lemfi.com", "lemonade.finance"], apps:["com.lemonadeFinance.android"], source:"https://lemfi.com/"}
 ];
 
 // 手机常用分组。专用域名只补充明确归属的服务，共用登录、下载和 CDN 优先按应用识别。
