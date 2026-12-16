@@ -1123,7 +1123,7 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
     const googleChoices = [...new Set([vpsChoices[0] || "REJECT", ...directChoices, ...regions, "手动选择", "REJECT"])];
     const aiChoices = [...new Set([injectedISP?.name || "REJECT", ...directChoices, "手动选择", "REJECT"])];
     // 钱包显式选择直连时才放行。动态集合的节点可通过手动选择使用，避免过滤掉内置 DIRECT。
-    const walletChoices = [...vpsChoices, "REJECT", "手动选择", "DIRECT"];
+    const walletChoices = [...vpsChoices, ...regions, "REJECT", "手动选择", "DIRECT"];
     // 手动选择只列出实际代理，避免通过负载均衡或直连类型绕过固定出口。
     const manualNames = (normal.proxies || []).filter(name => name !== "REJECT");
     const frontExclusions = [...normalExclusions, frontBlockedSource];
