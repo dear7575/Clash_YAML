@@ -1,6 +1,15 @@
 /**
- * Clash 覆写 JS 脚本（修订版）
+ * Clash 覆写 JS 脚本（ISP-APP · 双内核统一版）
+ * 支持内核：FlClash v0.9.6+ Concord（Rust，默认）与 Mihomo（Clash.Meta）
  * 原作者：powerfullz  /  自用版：dear7575
+ *
+ * ===== 内核切换说明 =====
+ * - 默认输出 Concord 内核配置（适配新版 FlClash，无需任何额外设置，直接导入即可）。
+ * - 如需用于 Mihomo 内核客户端（Clash Verge Rev / Clash Party / 旧版 FlClash）：
+ *   1. Sub-Store 可在脚本链接末尾加 #core=mihomo；
+ *   2. 客户端直接挂载脚本时，将下方 DEFAULT_CORE 改为 "mihomo"。
+ * - Concord 模式自动剥离 Mihomo 专有字段（empty-fallback、override-expr、geodata-loader、
+ *   smart LightGBM 选项）与自定义 x- 标记键，前置代理集合改用标准 additional-suffix。
  *
  * ===== 可选 Tailscale 组网 =====
  * 仅在本地副本中将 tailscaleSSH.enabled 改为 true，并填写目标服务器的组网 IPv4。
@@ -16,7 +25,8 @@
  * ISP_CHAIN=true 时，由「前置代理」连接 ISP，最终出口仍由配置的 ISP 提供。
  * 注意：不要把填了账号密码的脚本上传到公开仓库。
  *
- * 传入参数（Sub-Store 用 #loadbalance=true&landing=true 传；Clash Party 等不支持传参，直接改下面的默认值）：
+ * 传入参数（Sub-Store 用 #core=concord&loadbalance=true&landing=true 传；FlClash / Clash Party 等不支持传参，直接改下面的默认值）：
+ * - core:        目标内核，"concord"（默认，新版 FlClash）或 "mihomo"（旧版 FlClash / Clash Verge / Clash Party）
  * - loadbalance: 地区组用负载均衡（默认 false）
  * - landing:     默认识别 VPS、DediOne、ISP 等名称，动态集合按名称筛选。false 关闭出口展开和前置组（注入 ISP 时仍开启）
  * - ipv6:        同时设置内核和 DNS IPv6；未传时沿用输入值，均未设置时为 false
@@ -54,9 +64,23 @@ const tailscaleSSH = {
 
 const manualAIGroup = "手动使用「选择节点」";
 const managedGroupKey = "x-clash-isp-generated";
+// 默认适配新版 FlClash 的 Concord 内核；旧客户端或 Mihomo 内核请改为 "mihomo"（或传 #core=mihomo）
+const DEFAULT_CORE = "concord";
 
 // ===================== 参数解析 =====================
 const inArg = typeof $arguments !== 'undefined' ? $arguments : {};
+
+/**
+ * 解析目标内核名称，仅接受 concord / mihomo，非法值回落默认内核。
+ * @param {*} value 传入参数值
+ * @param {string} defaultValue 默认内核名称
+ * @returns {"concord"|"mihomo"} 规范化后的内核标识
+ */
+function parseCore(value, defaultValue) {
+    const normalized = String(value ?? "").trim().toLowerCase();
+    if (normalized === "concord" || normalized === "mihomo") return normalized;
+    return defaultValue;
+}
 
 function parseBool(value) {
     if (typeof value === "boolean") return value;
@@ -70,7 +94,9 @@ function getBoolArg(value, defaultValue) {
     return parseBool(value);
 }
 
-const loadBalance = getBoolArg(inArg.loadbalance, false),
+const targetCore = parseCore(inArg.core, DEFAULT_CORE),
+    isConcord = targetCore === "concord",
+    loadBalance = getBoolArg(inArg.loadbalance, false),
     landing = getBoolArg(inArg.landing, null),
     ipv6Enabled = getBoolArg(inArg.ipv6, false),
     fullConfig = getBoolArg(inArg.full, false),
@@ -81,8 +107,8 @@ const loadBalance = getBoolArg(inArg.loadbalance, false),
 // ===================== 关键字 / 过滤规则 =====================
 // ISP / 家宽 / 落地类节点关键字
 // VPS 即使标为“落地”也能当前置。明确标为 ISP 的节点始终只作出口。
-const vpsSource = "(?:^|[^A-Za-z])VPS(?=$|[^A-Za-z])|DediOne";
-const ispOnlySource = "(?:^|[^A-Za-z])ISP(?=$|[^A-Za-z])";
+const vpsSource = "(?:^|[^A-Za-z])VPS(?:$|[^A-Za-z])|DediOne";
+const ispOnlySource = "(?:^|[^A-Za-z])ISP(?:$|[^A-Za-z])";
 const landingLabels = "家宽|家庭|家庭宽带|商宽|商业宽带|星链|Starlink|落地";
 const landingKeywordSource = [landingLabels, vpsSource, ispOnlySource].join("|");
 const frontBlockedSource = "^(?!.*(?:" + vpsSource + ")).*(?:" + landingLabels + ")";
@@ -99,7 +125,7 @@ const highMultiplierValueSource = "(?:1\\.(?:0*[1-9]\\d*)|(?:[2-9]\\d*|1\\d+)(?:
 
 function buildMultiplierSource(value) {
     // 小数点属于数字；1.0x 和 0.5x 都只能从完整倍率开头匹配。
-    const left = "(?:^|[^\\dA-Za-z.])", right = "(?=$|[^\\dA-Za-z.])";
+    const left = "(?:^|[^\\dA-Za-z.])", right = "(?:$|[^\\dA-Za-z.])";
     return [
         left + "[x×]\\s*" + value + right,
         left + value + "\\s*[x×]" + right,
@@ -192,7 +218,10 @@ const countriesMeta = {
 const unclassifiedCountryIcon = K + "Nfcloud.png";
 
 function normalizeCountryPattern(pattern) {
-    return pattern.replace(/^\(\?i\)/, '').replace(/\\b([A-Z]{2,3})\\b/g, '(?:^|[^A-Za-z])$1(?=$|[^A-Za-z])');
+    return pattern
+        .replace(/^\(\?i\)/, '')
+        .replace(/\(\?=\$\|/g, '(?:$|')
+        .replace(/\\b([A-Z]{2,3})\\b/g, '(?:^|[^A-Za-z])$1(?:$|[^A-Za-z])');
 }
 
 const countryOrder = Object.keys(countriesMeta);
@@ -502,7 +531,7 @@ function buildAIRules(allowISPUDP) {
     for (const [condition, group] of targets) {
         const allowed = allowISPUDP ? condition : `AND,((NETWORK,TCP),(${condition}))`;
         result.push(`${allowed},${group}`);
-        // Mihomo 会跳过不支持 UDP 的出站，必须在通用代理和直连之前接住同一条件。
+        // 兜底拒绝不支持 UDP 的出站，避免跳过后落入通用代理或直连。
         result.push(`${condition},REJECT`);
     }
     return result;
@@ -667,15 +696,28 @@ function buildSniffer(input) {
  * @author leihj
  * @since 2026/12/01 20:25
  */
+// Concord 严格校验：剥离 Mihomo 专有字段，避免未知键告警
+const concordStrippedGroupKeys = ["empty-fallback", managedGroupKey];
+const concordStrippedSmartKeys = ["uselightgbm", "collectdata", "sample-rate", "prefer-asn"];
+
 function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP, providerNames) {
-    for (const g of proxyGroups) g[managedGroupKey] = true;
-    const generated = new Set(proxyGroups.map(g => g.name));
+    if (!isConcord) {
+        for (const g of proxyGroups) g[managedGroupKey] = true;
+    }
+    const generatedMap = new Map(proxyGroups.map(g => [g.name, g]));
+    const generated = new Set(generatedMap.keys());
     const nodeNames = new Set(config.proxies.map(p => p.name));
     const source = config["proxy-groups"] || [];
     const byName = new Map(source.map(g => [g.name, g]));
     const occupied = new Set([...generated, ...nodeNames, ...byName.keys()]);
     const aliases = new Map();
     const visited = new Set();
+    const isManagedGroup = g => {
+        const current = generatedMap.get(g.name);
+        if (!current) return false;
+        if (g[managedGroupKey]) return true;
+        return isConcord && current.type === g.type && current.icon === g.icon;
+    };
     // 订阅节点引用的同名旧组必须保留其成员，否则可能改走生成的组，甚至引用自身。
     const pending = config.proxies.filter(p => p !== injectedISP).map(p => p["dialer-proxy"]);
     for (const name of providerNames) {
@@ -692,7 +734,7 @@ function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP,
         if (!g || visited.has(name)) continue;
         visited.add(name);
         // 重复覆写时，复用当前生成的策略组；仅给真实的订阅旧组建立别名。
-        if (g[managedGroupKey] && generated.has(name)) continue;
+        if (isManagedGroup(g)) continue;
         if (generated.has(name)) {
             const label = "订阅 · " + name;
             let alias = label;
@@ -711,14 +753,20 @@ function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP,
             config["proxy-providers"][name] = remapProvider(provider, rename);
         }
     }
-    const customGroups = source.filter(g => g.name !== manualAIGroup && (!g[managedGroupKey] || visited.has(g.name))
+    const customGroups = source.filter(g => g.name !== manualAIGroup && (!isManagedGroup(g) || visited.has(g.name))
         && (!generated.has(g.name) || aliases.has(g.name)));
     const customNames = new Set(customGroups.map(g => aliases.get(g.name) || g.name));
     for (const group of customGroups) {
         const copy = {...group, name: aliases.get(group.name) || group.name};
+        if (isConcord) {
+            for (const key of concordStrippedGroupKeys) delete copy[key];
+            if (copy.type === "smart") {
+                for (const key of concordStrippedSmartKeys) delete copy[key];
+            }
+        }
         if (Array.isArray(group.proxies)) copy.proxies = group.proxies.map(rename);
         if (group["default-selected"]) copy["default-selected"] = rename(group["default-selected"]);
-        if (group["empty-fallback"]) copy["empty-fallback"] = rename(group["empty-fallback"]);
+        if (!isConcord && group["empty-fallback"]) copy["empty-fallback"] = rename(group["empty-fallback"]);
         if ((copy["include-all"] || copy["include-all-providers"]) &&
             Object.keys(config["proxy-providers"] || {}).length > providerNames.length) {
             if (copy["include-all"]) copy["include-all-proxies"] = true;
@@ -787,7 +835,7 @@ function remapProvider(source, rename) {
 }
 
 function isFrontProvider(name, provider) {
-    return name.startsWith(frontProviderPrefix) && typeof provider?.[frontProviderSourceKey] === "string";
+    return name.startsWith(frontProviderPrefix) && (isConcord || typeof provider?.[frontProviderSourceKey] === "string");
 }
 
 function frontProviderCandidates(config, originalProviderNames, excludedNames = []) {
@@ -827,8 +875,7 @@ function frontProviderCandidates(config, originalProviderNames, excludedNames = 
         }
         usedIds.add(id);
 
-        const override = source.override || {};
-        const expressions = override["override-expr"] || [];
+        const override = {...(source.override || {})};
         // 根目录缓存由原 HTTP provider 下载，file 副本监听首次创建及更新。
         // 显式多级路径的父目录可能尚未创建：此时 Windows 的 file 监听不会重试。
         const sharedPath = source.path || "./isp-front-source-" + id + ".yaml";
@@ -842,19 +889,39 @@ function frontProviderCandidates(config, originalProviderNames, excludedNames = 
                 mirror.path = sharedPath;
             }
         }
-        providers[name] = {
-            ...mirror,
-            [frontProviderSourceKey]: sourceName,
-            override: {
-                ...override,
-                "override-expr": [
-                    ...expressions,
-                    '(select((."dialer-proxy" // "") != "" and (."dialer-proxy" // "") != "DIRECT") | .type) = "reject"',
-                    'del(."dialer-proxy")',
-                    '.name += " [前置-' + id + ']"'
-                ]
+        if (isConcord) {
+            // Concord 不支持 Mihomo 专有的 override-expr，改用标准 additional-suffix；
+            // 内联集合直接在 JS 侧排除已有非 DIRECT 前置的节点，防止形成代理链循环。
+            delete override["override-expr"];
+            delete override["dialer-proxy"];
+            delete mirror["dialer-proxy"];
+            override["additional-suffix"] = (override["additional-suffix"] || "") + " [前置-" + id + "]";
+            if (source.type === "inline" && Array.isArray(source.payload)) {
+                mirror.payload = source.payload
+                    .filter(node => !node?.["dialer-proxy"] || node["dialer-proxy"] === "DIRECT")
+                    .map(node => {
+                        const clean = {...node};
+                        delete clean["dialer-proxy"];
+                        return clean;
+                    });
             }
-        };
+            providers[name] = {...mirror, override};
+        } else {
+            const expressions = override["override-expr"] || [];
+            providers[name] = {
+                ...mirror,
+                [frontProviderSourceKey]: sourceName,
+                override: {
+                    ...override,
+                    "override-expr": [
+                        ...expressions,
+                        '(select((."dialer-proxy" // "") != "" and (."dialer-proxy" // "") != "DIRECT") | .type) = "reject"',
+                        'del(."dialer-proxy")',
+                        '.name += " [前置-' + id + ']"'
+                    ]
+                }
+            };
+        }
         result.push(name);
     }
     config["proxy-providers"] = providers;
@@ -997,7 +1064,8 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
             if (excludeTest ? excludeTest(m) : (exclude && exclude.test(p.name))) return false;
             return true;
         }).map(p => p.name);
-        const result = {"empty-fallback":"REJECT"};
+        // Concord 不支持 Mihomo 专有的 empty-fallback，无节点且无集合时直接回落 REJECT。
+        const result = isConcord ? {} : {"empty-fallback": "REJECT"};
         if (proxies.length) result.proxies = proxies;
         if (providers.length) {
             result.use = providers;
@@ -1109,10 +1177,10 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
 
 // ===================== 入口 =====================
 /**
- * 生成规则模式分流配置，并保留独立覆写需要的扩展设置。
+ * 生成规则模式分流配置，按 targetCore 自动适配 Concord（默认）或 Mihomo 内核。
  *
- * @param {Object} config Mihomo 输入配置
- * @return {Object} 包含订阅节点和分流规则的 Mihomo 配置
+ * @param {Object} config 输入配置
+ * @return {Object} 包含订阅节点和分流规则的目标内核配置
  * @throws {Error} 启用组网时目标 IP 无效，或专用节点与订阅重名
  * @author leihj
  * @since 2026/12/01 20:25
@@ -1229,7 +1297,7 @@ function main(config) {
         "tcp-concurrent": true,
         "find-process-mode": "strict",
         "log-level": "info",
-        "geodata-loader": "standard",
+        ...(isConcord ? {} : {"geodata-loader": "standard"}),
         // 修复：原来是 ":9999" 且开了 allow-lan、无 secret，局域网内任何人都能控制内核
         "external-controller": "127.0.0.1:9999",
         "disable-keep-alive": !keepAliveEnabled,
@@ -1250,7 +1318,7 @@ function main(config) {
         "geox-url": {...geoxURL, ...config["geox-url"]}
     });
 
-    // Mihomo 的 auto-route 默认开启。DNS 劫持与 strict-route 独立，保留原严格路由设置。
+    // Concord / FlClash TUN 启用自动路由时补充 DNS 劫持，保留原严格路由设置。
     if (config.tun?.enable && (config.tun["auto-route"] ?? true)) {
         config.tun = {
             ...config.tun,
