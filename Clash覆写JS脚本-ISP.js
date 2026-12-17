@@ -939,6 +939,10 @@ function main(config) {
     }
     for (const proxy of deduplicatedProxies) {
         if (proxy["dialer-proxy"]) proxy["dialer-proxy"] = remapSubscriptionProxyName(proxy["dialer-proxy"]);
+        if (proxy["reality-opts"] && /VPS|DediOne/i.test(proxy.name || "")) {
+            proxy["reality-opts"] = {...proxy["reality-opts"], "support-x25519mlkem768": true};
+            if (!proxy["client-fingerprint"]) proxy["client-fingerprint"] = "chrome";
+        }
     }
     if (injectedISP) deduplicatedProxies.push(injectedISP);
     const originalProviders = Object.fromEntries(Object.entries(config["proxy-providers"] || {})
