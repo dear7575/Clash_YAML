@@ -1265,6 +1265,12 @@ function main(config) {
     }
     for (const proxy of deduplicatedProxies) {
         if (proxy["dialer-proxy"]) proxy["dialer-proxy"] = remapSubscriptionProxyName(proxy["dialer-proxy"]);
+        // Xray 26.9.8+ 服务端要求 Reality 握手带 X25519MLKEM768，缺失会被当陌生访问转给伪装站；
+        // mihomo 1.19.30+ 需在节点 reality-opts 里显式开启。Concord 不加，避免未知字段警告。
+        if (!isConcord && proxy["reality-opts"]) {
+            proxy["reality-opts"] = {...proxy["reality-opts"], "support-x25519mlkem768": true};
+            if (!proxy["client-fingerprint"]) proxy["client-fingerprint"] = "chrome";
+        }
     }
     if (injectedISP) deduplicatedProxies.push(injectedISP);
     const originalProviders = Object.fromEntries(Object.entries(config["proxy-providers"] || {})
