@@ -85,7 +85,12 @@ function main(config) {
         let name = label;
         for (let i = 2; used.has(name); i++) name = label + " " + i;
         used.add(name);
-        proxies.push({...p, name});
+        const proxy = {...p, name};
+        if (proxy["reality-opts"] && /VPS|DediOne/i.test(name)) {
+            proxy["reality-opts"] = {...proxy["reality-opts"], "support-x25519mlkem768": true};
+            if (!proxy["client-fingerprint"]) proxy["client-fingerprint"] = "chrome";
+        }
+        proxies.push(proxy);
         if (byServer || vpsRegex.test(name)) vps.push(name);
         else if (!/家宽|家庭宽带|商宽|落地|Starlink|星链/i.test(name)) other.push(name);
     }
