@@ -342,7 +342,7 @@ const mobileServices = [
     {name:"应用商店", key:"app-store", icon:"App_Store", prefer:"美国节点",
         apps:["com.android.vending", "com.apkmirror.helper.prod", "org.fdroid.fdroid"],
         domains:["play.google.com", "play.googleapis.com", "android.clients.google.com", "apps.apple.com", "itunes.apple.com", "apkmirror.com", "f-droid.org"]},
-    {name:"国际支付", key:"app-payment", icon:"PayPal", fixed:true,
+    {name:"国际支付", key:"app-payment", icon:"PayPal", fixed:true, first:"香港节点",
         apps:["com.paypal.android.p2pmobile", "com.paypal.merchant.client", "com.stripe.android.dashboard"],
         domains:["paypal.com", "paypalobjects.com", "stripe.com", "stripe.network"], sets:["paypal", "visa", "mastercard", "stripe"]},
     {name:"教育学术", key:"app-education", icon:"Scholar", prefer:"选择节点",
@@ -1146,11 +1146,22 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
     // 集合加载前不能保证地区组非空，只默认选用已有实际节点的地区或低倍率组。
     const available = new Set(filtered.filter(g => g.proxies?.length).map(g => g.name));
     const fixedProviders = vpsProviders.use ? {...vpsProviders, "exclude-type":aiProviders["exclude-type"]} : {};
+    // LemFi 为英国区账户：有实际英国节点时默认走英国节点组，也可直接钉住某个英国节点；
+    // 其余地区组也可手动选，其他钱包仍锁 VPS。
+    const ukNodeNames = filtered.find(g => g.name === "英国节点")?.proxies || [];
+    const lemfiChoices = [...new Set([
+        ...(available.has("英国节点") ? ["英国节点", ...ukNodeNames] : []),
+        ...walletChoices,
+        ...regions,
+    ])];
     const appGroups = mobileServices.map(service => {
         const icon = K + service.icon + ".png";
         if (service.fixed) {
-            // 社交、短视频及支付优先固定 VPS。没有本地 VPS 时等待用户手选，避免自动更换出口。
-            return sel(service.name, icon, [...vpsChoices, "REJECT", "手动选择"], fixedProviders);
+            // 默认出口固定（支付默认香港、其余默认 VPS），但保留地区组可手动切换；
+            // 不放延迟自动/故障转移，避免出口国家被自动换掉。
+            const first = service.first && available.has(service.first) ? [service.first] : [];
+            const choices = [...new Set([...first, ...vpsChoices, ...regions, "手动选择", "REJECT"])];
+            return sel(service.name, icon, choices, fixedProviders);
         }
         if (service.prefer === "选择节点") return sel(service.name, icon, [...defaultProxies]);
         const preferred = available.has(service.prefer) ? service.prefer : "延迟自动";
@@ -1174,7 +1185,8 @@ function buildProxyGroups(config, landingOn, ordinaryProviders, frontProviderNam
         pick("广告拦截", K + "AdBlack.png", ["REJECT", "直连"]),
         sel("盈透服务", "https://www.interactivebrokers.com/images/web/favicons/home-screen-icon-128x128.png", [...defaultProxies, "直连"]),
         sel("嘉信服务", "https://www.schwab.com/themes/custom/sch_beacon_retail/favicons/icon_32x32.png", [...defaultProxies, "直连"]),
-        ...walletServices.map(service => pick(service.name, walletIcons[service.key], [...walletChoices])),
+        ...walletServices.map(service => pick(service.name, walletIcons[service.key],
+            service.name === "LemFi" ? [...lemfiChoices] : [...walletChoices])),
         ...appGroups
     );
     // 全局模式复用手动组的节点和集合过滤条件，避免把 ISP 直接暴露给通用出口。
