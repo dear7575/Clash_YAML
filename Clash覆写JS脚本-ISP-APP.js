@@ -789,7 +789,10 @@ function mergeRouting(config, proxyGroups, allowISPUDP, renameNode, injectedISP,
         [name, provider.proxy ? {...provider, proxy: rename(provider.proxy)} : provider]);
     const providers = {...Object.fromEntries(incomingProviders), ...ruleProviders};
     // 钱包规则先于导入的指定域名 / IP / 扩展规则集，防止接口被旧直连规则抢走。
-    const guard = [...initialRules, ...buildAIRules(allowISPUDP), ...safetyAndSSHRules,
+    // 港台影视的包名规则须排在广告拦截之前：红果启动时广告 SDK 请求被 REJECT 会卡启动页。
+    const guard = [...initialRules, ...buildAIRules(allowISPUDP),
+        ...buildAppRules(mobileServices.filter(service => service.key === "app-hktw-video")),
+        ...safetyAndSSHRules,
         ...buildAppRules(walletServices), "RULE-SET,wise,Wise", "RULE-SET,wise,REJECT"];
     const owned = new Set([...guard, ...serviceRules, ...generalRules, ...buildAIRules(!allowISPUDP),
         "DOMAIN-KEYWORD,stun,REJECT", "DST-PORT,3478,REJECT", "DST-PORT,5349,REJECT"]);
