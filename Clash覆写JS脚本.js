@@ -1470,7 +1470,13 @@ function main(config) {
         } else {
             seenNames.set(flaggedName, 0);
         }
-        return {...proxy, name: newName};
+        const renamed = {...proxy, name: newName};
+        // Xray 26.9.8+ Reality 要求握手带 X25519MLKEM768，只给自建 VPS 节点开启。
+        if (renamed["reality-opts"] && /VPS|DediOne/i.test(renamed.name)) {
+            renamed["reality-opts"] = {...renamed["reality-opts"], "support-x25519mlkem768": true};
+            if (!renamed["client-fingerprint"]) renamed["client-fingerprint"] = "chrome";
+        }
+        return renamed;
     });
 
     // 重名节点的数字后缀可能随订阅顺序变化，不能作为 AI 组的固定选择。
