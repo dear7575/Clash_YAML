@@ -347,6 +347,8 @@ function buildAIRules(allowISPUDP) {
         ["DOMAIN-SUFFIX,gemini.google.com", "AI服务"],
         ["DOMAIN-SUFFIX,aistudio.google.com", "AI服务"],
         ["DOMAIN,generativelanguage.googleapis.com", "AI服务"],
+        ["DOMAIN-SUFFIX,muse.ai", "AI服务"],
+        ["DOMAIN-SUFFIX,meta.ai", "AI服务"],
         ["RULE-SET,openai-mrs", "ChatGPT"],
         ["RULE-SET,anthropic-mrs", "Claude"],
         ["DOMAIN-KEYWORD,nexus-websocket-", "Claude"],
