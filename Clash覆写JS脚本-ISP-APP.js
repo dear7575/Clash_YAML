@@ -327,7 +327,7 @@ const mobileServices = [
         sets:["steam", "epicgames", "ea", "ubisoft", "blizzard"]},
     {name:"社交平台", key:"app-social", icon:"Twitter", fixed:true,
         apps:["com.twitter.android", "com.instagram.android", "com.instagram.barcelona", "com.facebook.katana", "com.reddit.frontpage", "com.linkedin.android"],
-        domains:["threads.net", "threads.com", "x.com"], sets:["twitter", "facebook", "instagram", "linkedin", "reddit"]},
+        domains:["threads.net", "threads.com", "x.com", "linux.do", "ldstatic.com"], sets:["twitter", "facebook", "instagram", "linkedin", "reddit"]},
     {name:"即时通讯", key:"app-chat", icon:"Telegram", prefer:"香港节点",
         apps:["org.telegram.messenger", "org.telegram.messenger.web", "com.whatsapp", "com.whatsapp.w4b", "com.discord", "org.thoughtcrime.securesms", "jp.naver.line.android", "com.facebook.orca"],
         domains:["signal.org", "signal.art", "line.me", "line-apps.com", "line-scdn.net", "messenger.com"],
