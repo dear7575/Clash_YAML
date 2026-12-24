@@ -409,6 +409,8 @@ const serviceRules = [
     "RULE-SET,twitter,社交通讯",
     "RULE-SET,linkedin,社交通讯",
     "RULE-SET,reddit,社交通讯",
+    "DOMAIN-SUFFIX,linux.do,社交通讯",
+    "DOMAIN-SUFFIX,ldstatic.com,社交通讯",
     "RULE-SET,wikipedia,选择节点",
 
     // -------- 内容与流媒体 --------
