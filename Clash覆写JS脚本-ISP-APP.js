@@ -282,6 +282,7 @@ const walletIcons = {
     "wallet-payfun":"https://play-lh.googleusercontent.com/pU7ldijk6k3S2wcNWsiASeYGrejykMGg0uKsNQh2WX46hWJeVfdnZRhYimAii3wvb5Jd5RxVYJLDaO2pJWp36w=w240-h480",
     "wallet-quppy":"https://www.google.com/s2/favicons?domain=quppy.com&sz=128",
     "wallet-lemfi":"https://www.google.com/s2/favicons?domain=lemfi.com&sz=128",
+    "wallet-gate":"https://www.google.com/s2/favicons?domain=gate.com&sz=128",
 };
 const walletServices = [
     {name:"Wise", key:"wallet-wise", domains:["wise.com", "transferwise.com", "wiseturkiye.com.tr"], hosts:["public.envoy.tw.ee", "consumer-onboarding-service.envoy.tw.ee", "wise-app.sng.link"], apps:["com.transferwise.android"], source:"https://docs.wise.com/guides/developer"},
@@ -298,7 +299,8 @@ const walletServices = [
     {name:"Bybit", key:"wallet-bybit", domains:["bybit.com", "bytick.com", "bybit.tr", "bybit.kz", "bybitgeorgia.ge", "bybit.ae", "bybit.eu", "bybit.id", "bycsi.com"], hosts:["api.manepa.jp", "api-testnet.manepa.jp", "api.spark-fintech.com", "api-testnet.spark-fintech.com", "bybit.zendesk.com"], apps:["com.bybit.app"], source:"https://bybit-exchange.github.io/docs/v5/guide"},
     {name:"PayFun", key:"wallet-payfun", domains:["payfun.com"], apps:["payfun.keysecure.android"], source:"https://www.payfun.com/"},
     {name:"Quppy", key:"wallet-quppy", domains:["quppy.com"], apps:["com.quppy"], source:"https://quppy.com/en/download"},
-    {name:"LemFi", key:"wallet-lemfi", domains:["lemfi.com", "lemonade.finance"], apps:["com.lemonadeFinance.android"], source:"https://lemfi.com/"}
+    {name:"LemFi", key:"wallet-lemfi", domains:["lemfi.com", "lemonade.finance"], apps:["com.lemonadeFinance.android"], source:"https://lemfi.com/"},
+    {name:"Gate", key:"wallet-gate", domains:["gate.com", "gate.io", "gateapp.org"], apps:["com.gateio.gateio"], source:"https://www.gate.com/"}
 ];
 
 // 手机常用分组。专用域名只补充明确归属的服务，共用登录、下载和 CDN 优先按应用识别。
